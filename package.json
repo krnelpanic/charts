@@ -1,18 +1,12 @@
 {
   "name": "pm-sync-worker",
-  "version": "1.0.0",
-  "private": true,
-  "scripts": {
-    "deploy": "wrangler deploy"
-  },
-  "devDependencies": {
-    "wrangler": "^4"
-  },
-  "cloudflare": {
-    "bindings": {
-      "APP_URL": {
-        "description": "https://charts.ct.ws/"
-      }
-    }
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "kv_namespaces": [
+    { "binding": "SYNC_KV" }
+  ],
+  "vars": {
+    "APP_URL": "https://charts.ct.ws"
   }
 }
