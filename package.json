@@ -11,7 +11,7 @@
   "cloudflare": {
     "bindings": {
       "APP_URL": {
-        "description": "URL de tu web (opcional). Si la pones, el Worker mostrará un botón «Conectar con la app». Ej: https://tuweb.com/"
+        "description": ""
       }
     }
   }
