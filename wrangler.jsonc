@@ -7,6 +7,7 @@
     { "binding": "SYNC_KV" }
   ],
   "vars": {
-    "APP_URL": ""
+    // CAMBIA ESTO UNA SOLA VEZ por la URL de tu web (la verán todos los usuarios ya puesta)
+    "APP_URL": "https://charts.ct.ws/"
   }
 }
