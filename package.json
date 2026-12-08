@@ -10,7 +10,7 @@
   },
   "cloudflare": {
     "bindings": {
-      "APP_URL": {
+      "APP_URL": {https://charts.ct.ws/
         "description": ""
       }
     }
