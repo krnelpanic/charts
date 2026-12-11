@@ -125,7 +125,162 @@ const BG_S_IV = { "1m":"1min","5m":"5min","15m":"15min","30m":"30min","1h":"1h",
 const BG_M_IV = { "1m":"1m","5m":"5m","15m":"15m","30m":"30m","1h":"1H","4h":"4H","1D":"1Dutc","1sem":"1Wutc","1mes":"1Mutc","3mes":"1Mutc","1año":"1Mutc" };
 const KC_IV = { "1m":"1min","5m":"5min","15m":"15min","30m":"30min","1h":"1hour","4h":"4hour","1D":"1day","1sem":"1week","1mes":"1month","3mes":"1month","1año":"1month" };
 const DER_IV = { "1m":"1","5m":"5","15m":"15","30m":"30","1h":"60","4h":"240","1D":"1D","1sem":"1D","1mes":"1D","3mes":"1D","1año":"1D" };
+const TF_LABEL = { "1sem":"1S","1mes":"1M","3mes":"3M","1año":"1A" };
+const tfLabel = (t) => !t || t === "Gráfico" ? "" : (TF_LABEL[t] || t);
 const TF_SEC = { "1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600,"4h":14400,"1D":86400,"1sem":604800,"1mes":2592000,"3mes":7889400,"1año":31557600 };
+function candleCloseSecWorker(openSec, tfKey) {
+  const dt = new Date(openSec * 1000);
+  if (tfKey === "1mes") return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000;
+  if (tfKey === "3mes") return Date.UTC(dt.getUTCFullYear(), Math.floor(dt.getUTCMonth() / 3) * 3 + 3, 1) / 1000;
+  if (tfKey === "1año") return Date.UTC(dt.getUTCFullYear() + 1, 0, 1) / 1000;
+  return openSec + (TF_SEC[tfKey] || 86400);
+}
+function pineTfToKey(t) {
+  if (t == null) return null;
+  const raw = String(t).trim();
+  if (!raw || raw === "Gráfico" || /^chart$/i.test(raw)) return null;
+  if (TF_SEC[raw]) return raw;
+  const u = raw.toUpperCase();
+  if (u === "1" || raw === "1m") return "1m";
+  if (u === "5" || raw === "5m") return "5m";
+  if (u === "15" || raw === "15m") return "15m";
+  if (u === "30" || raw === "30m") return "30m";
+  if (u === "60" || u === "1H") return "1h";
+  if (u === "240" || u === "4H") return "4h";
+  if (u === "D" || u === "1D") return "1D";
+  if (u === "W" || u === "1W" || raw === "1sem" || raw === "1S") return "1sem";
+  if (u === "M" || u === "1M" || raw === "1mes") return "1mes";
+  if (u === "3M" || raw === "3mes") return "3mes";
+  if (u === "12M" || u === "Y" || u === "1Y" || raw === "1año" || raw === "1A") return "1año";
+  return null;
+}
+function tfToSecWorker(tfStr, defSec = 86400) {
+  if (!tfStr) return defSec;
+  const k = pineTfToKey(tfStr);
+  if (k && TF_SEC[k]) return TF_SEC[k];
+  const s = String(tfStr).trim().toUpperCase();
+  if (/^\d+$/.test(s)) return (+s) * 60;
+  const m = s.match(/^(\d*)([SMHDWY])$/);
+  if (!m) return defSec;
+  const kv = +(m[1] || 1), u = m[2];
+  return u === "S" ? kv : u === "M" ? kv * 2592000 : u === "H" ? kv * 3600 : u === "D" ? kv * 86400 : u === "W" ? kv * 604800 : kv * 31557600;
+}
+function toHaBarsWorker(bars) {
+  if (!bars || !bars.length) return [];
+  const out = new Array(bars.length);
+  let po = bars[0].open, pc = bars[0].close;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i], hc = (b.open + b.high + b.low + b.close) / 4, ho = i === 0 ? (b.open + b.close) / 2 : (po + pc) / 2;
+    out[i] = { time: b.time, open: ho, high: Math.max(b.high, ho, hc), low: Math.min(b.low, ho, hc), close: hc, volume: b.volume };
+    po = ho; pc = hc;
+  }
+  return out;
+}
+function getHtfBarsWorker(d, tfStr, isHa) {
+  const step = tfToSecWorker(tfStr, 86400), u = String(tfStr || "").trim().toUpperCase();
+  const keyOf = t => {
+    const dt = new Date(t * 1000);
+    if (u === "W" || u === "1W") return Math.floor((t - ((dt.getUTCDay() + 6) % 7) * 86400) / 604800);
+    if (u === "M" || u === "1M") return dt.getUTCFullYear() * 12 + dt.getUTCMonth();
+    if (u === "Y" || u === "12M") return dt.getUTCFullYear();
+    return Math.floor(t / step);
+  };
+  const out = []; let curKey = null, cur = null;
+  for (const x of d) {
+    const k = keyOf(x.time);
+    if (k !== curKey) { curKey = k; cur = { time: x.time, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume }; out.push(cur); }
+    else { cur.high = Math.max(cur.high, x.high); cur.low = Math.min(cur.low, x.low); cur.close = x.close; cur.volume += x.volume; }
+  }
+  return isHa ? toHaBarsWorker(out) : out;
+}
+function mapMtfSeriesWorker(chartArr, mtfArr, mtfVals, chartTf, targetTf) {
+  const N = chartArr.length, M = mtfArr ? mtfArr.length : 0, out = new Array(N).fill(null);
+  if (!N || !M || !mtfVals || !mtfVals.length) return out;
+  const isHtf = tfToSecWorker(targetTf, 86400) >= tfToSecWorker(chartTf, 86400);
+  let j = 0;
+  if (isHtf) {
+    for (let i = 0; i < N; i++) {
+      const t = chartArr[i].time;
+      while (j + 1 < M && mtfArr[j + 1].time <= t) j++;
+      if (mtfArr[j].time <= t) out[i] = mtfVals[j];
+    }
+  } else {
+    for (let i = 0; i < N; i++) {
+      const t0 = chartArr[i].time, t1 = i + 1 < N ? chartArr[i + 1].time : candleCloseSecWorker(t0, chartTf);
+      while (j + 1 < M && mtfArr[j + 1].time < t1) j++;
+      if (mtfArr[j].time >= t0 && mtfArr[j].time < t1) out[i] = mtfVals[j];
+    }
+  }
+  return out;
+}
+function mapMtfResWorker(mRes, chartArr, mtfArr, chartTf, targetTf) {
+  const N = chartArr.length, M = mtfArr ? mtfArr.length : 0;
+  if (!N || !M) return mRes;
+  const isHtf = tfToSecWorker(targetTf, 86400) >= tfToSecWorker(chartTf, 86400);
+  const idxMap = new Int32Array(N).fill(-1);
+  if (isHtf) {
+    let j = 0;
+    for (let i = 0; i < N; i++) {
+      const t = chartArr[i].time;
+      while (j + 1 < M && mtfArr[j + 1].time <= t) j++;
+      if (mtfArr[j].time <= t) idxMap[i] = j;
+    }
+  } else {
+    let j = 0;
+    for (let i = 0; i < N; i++) {
+      const t0 = chartArr[i].time, t1 = i + 1 < N ? chartArr[i + 1].time : candleCloseSecWorker(t0, chartTf);
+      while (j + 1 < M && mtfArr[j + 1].time < t1) j++;
+      if (mtfArr[j].time >= t0 && mtfArr[j].time < t1) idxMap[i] = j;
+    }
+  }
+  const mapArr = (src, defV = null, off = 0) => {
+    if (!src) return src;
+    const out = new Array(N).fill(defV);
+    for (let i = 0; i < N; i++) {
+      const j = idxMap[i]; if (j < 0) continue;
+      const sj = j - off;
+      if (sj >= 0 && sj < src.length) out[i] = src[sj];
+    }
+    return out;
+  };
+  const mapCond = (src, oncePerHtf = false, off = 0) => {
+    const out = new Array(N).fill(false);
+    if (!src || !src.length) return out;
+    if (isHtf) {
+      for (let i = 0; i < N; i++) {
+        const j = idxMap[i]; if (j < 0) continue;
+        if (oncePerHtf && i > 0 && idxMap[i - 1] === j) continue;
+        const sj = j - off;
+        if (sj >= 0 && sj < src.length && src[sj] === true) out[i] = true;
+      }
+    } else {
+      let j = 0;
+      for (let i = 0; i < N; i++) {
+        const t0 = chartArr[i].time, t1 = i + 1 < N ? chartArr[i + 1].time : candleCloseSecWorker(t0, chartTf);
+        while (j < M && mtfArr[j].time < t0) j++;
+        let k = j;
+        while (k < M && mtfArr[k].time < t1) {
+          const sk = k - off;
+          if (sk >= 0 && sk < src.length && src[sk] === true) { out[i] = true; break; }
+          k++;
+        }
+      }
+    }
+    return out;
+  };
+  return {
+    ...mRes,
+    plots: (mRes.plots || []).map(p => {
+      const off = p.offset ? Math.trunc(p.offset) : 0;
+      return { ...p, series: mapArr(p.series, null, off), offset: 0 };
+    }),
+    shapes: (mRes.shapes || []).map(sh => {
+      const off = sh.offset ? Math.trunc(sh.offset) : 0;
+      return { ...sh, cond: mapCond(sh.cond, true, off), offset: 0 };
+    }),
+    alertconds: (mRes.alertconds || []).map(ac => ({ ...ac, cond: mapCond(ac.cond, false, 0) }))
+  };
+}
 const YH_TF = {
   "1m":{iv:"1m",range:"5d"},"5m":{iv:"5m",range:"60d"},"15m":{iv:"15m",range:"60d"},"30m":{iv:"30m",range:"60d"},
   "1h":{iv:"1h",range:"180d"},"4h":{iv:"1h",range:"180d",agg:"4h"},"1D":{iv:"1d",range:"2y"},
@@ -242,7 +397,7 @@ async function fetchSinglePrice(s, src) {
 }
 
 async function fetchOkxBars(pair, perp, tfKey, lim) {
-  const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst(pair, perp))}&bar=${OKX_IV[tfKey] || "1D"}&limit=${lim}`], { headers: UA });
+  const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst(pair, perp))}&bar=${OKX_IV[tfKey] || "1D"}&limit=${Math.min(300, lim)}`], { headers: UA });
   if (j?.code !== "0" || !Array.isArray(j.data)) throw new Error(j?.msg || "OKX sin velas");
   return j.data.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
 }
@@ -253,7 +408,7 @@ async function fetchBitgetBars(pair, perp, tfKey, lim) {
   return j.data.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
 }
 
-async function fetchBarsWorker(sym, tfKey, lim = 200) {
+async function fetchBarsWorker(sym, tfKey, lim = 400) {
   const p = parseSymEx(sym);
   let arr = [];
   if (p.ex === "t") {
@@ -409,7 +564,7 @@ function tokCode(s, isPine = true) {
   }
   return tok;
 }
-function parseExprToks(toks, isPine = true, fbTitle = null) {
+function parseExprToks(toks, isPine = true, fbTitle = null, seq = null) {
   let pos = 0; const peek = () => toks[pos], next = () => toks[pos++];
   const eat = (t, v) => { const k = toks[pos]; if (k && k.t === t && k.v === v) { pos++; return true; } return false; };
   function pTernary() { const c = pOr(); if (eat("op", "?")) { const a = pTernary(); eat("op", ":"); return { t: "tern", c, a, b: pTernary() }; } return c; }
@@ -426,7 +581,7 @@ function parseExprToks(toks, isPine = true, fbTitle = null) {
     if (k && k.t === "op" && k.v === "+") { next(); return pUnary(); }
     return pPost();
   }
-  let sidSeq = 0;
+  let sidSeq = 0; const nextSid = () => seq ? seq.n++ : sidSeq++;
   function pPost() {
     let e = pPrim();
     while (peek()) {
@@ -454,10 +609,10 @@ function parseExprToks(toks, isPine = true, fbTitle = null) {
           } while (eat("op", ","));
           eat("op", ")");
         }
-        e = { t: "call", f: e, args, kw, sid: "c" + (sidSeq++), fb: isInp ? fbTitle : null };
+        e = { t: "call", f: e, args, kw, sid: "c" + nextSid(), fb: isInp ? fbTitle : null };
       } else if (eat("op", "[")) {
         const iNode = pTernary(); eat("op", "]");
-        e = { t: "idx", o: e, i: iNode, sid: "x" + (sidSeq++) };
+        e = { t: "idx", o: e, i: iNode, sid: "x" + nextSid() };
       } else break;
     }
     return e;
@@ -508,8 +663,8 @@ function parseExprToks(toks, isPine = true, fbTitle = null) {
 }
 function parsePineProg(code) {
   const lines = splitPineLines(code);
-  let idx = 0; const fns = new Map(), methods = new Map();
-  const tx = (s, fb = null) => parseExprToks(tokCode(s, true), true, fb);
+  let idx = 0; const fns = new Map(), methods = new Map(), seq = { n: 0 };
+  const tx = (s, fb = null) => parseExprToks(tokCode(s, true), true, fb, seq);
   function parseSimple(tRaw) {
     const t = tRaw.replace(/^export\s+/, "");
     const tm = t.match(/^(?:(var|varip)\s+)?\[([^\]]+)\]\s*(:=|=(?!=))(.+)$/);
@@ -706,6 +861,16 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
       add: sBin((x, y) => x + y), sub: sBin((x, y) => x - y), mul: sBin((x, y) => x * y), div: sBin((x, y) => y === 0 ? null : x / y), gt: sBin((x, y) => x > y), lt: sBin((x, y) => x < y),
       crossover: mXover, crossunder: (a, b) => mXover(b, a), atr: (n = 14) => sRm(tr, n), rsi: (a, n = 14) => mRsi(a, n),
       indicator: () => {}, input: (label, def) => (vals && label in vals ? vals[label] : def),
+      tfLabel,
+      mtfMa: (kind, src, len, targetTf, field = "close") => {
+        const fn = kind === "ema" ? sEm : (kind === "rma" ? sRm : (kind === "wma" ? sWm : sMa));
+        const chartTf = ctx.tf || "1D";
+        if (!targetTf || targetTf === "Gráfico" || targetTf === chartTf || !TF_SEC[targetTf]) return fn(src, len);
+        const mtfArr = ctx.mtfMap?.[targetTf];
+        if (!mtfArr || !mtfArr.length) return new Array(_len).fill(null);
+        const mSrc = mtfArr.map(b => field === "open" ? b.open : field === "high" ? b.high : field === "low" ? b.low : field === "hl2" ? (b.high + b.low) / 2 : field === "hlc3" ? (b.high + b.low + b.close) / 3 : field === "ohlc4" ? (b.open + b.high + b.low + b.close) / 4 : field === "volume" ? b.volume : b.close);
+        return mapMtfSeriesWorker(arr, mtfArr, fn(mSrc, len), chartTf, targetTf);
+      },
       plot: (series, opt = {}) => { plots.push({ series: Array.isArray(series) ? series : [], title: opt.title || "", offset: opt.offset || 0 }); },
       hline: () => {},
       plotshape: (cond, opt = {}) => { shapes.push({ cond: Array.isArray(cond) ? cond : [], text: opt.text || "", offset: opt.offset || 0 }); },
@@ -770,10 +935,13 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
 
   // ---- Runtime Pine Script AST ----
   const prog = parsePineProg(code);
-  let _i = 0;
-  const inputs = [], inpMap = new Map(), plotsMap = new Map(), shapesMap = new Map(), acMap = new Map();
+  let _i = 0, meta = { name: "Script", overlay: false, timeframe: "", hasTf: false };
+  const inputs = [], tfInps = new Set(), inpMap = new Map(), plotsMap = new Map(), shapesMap = new Map(), acMap = new Map(), secCache = new Map();
   const rootCtx = { V: {}, S: new Map(), varInit: {}, key: "0" }, fnCtxs = new Map();
   let curCtx = rootCtx, ctxPath = "0";
+  const sym = ctx.sym || "", tf = ctx.tf || "1D", stepSec = TF_SEC[tf] || tfToSecWorker(tf, 86400);
+  const __tfP = s => { s = String(s || "1D"); let m; if ((m = s.match(/^(\d+)m$/))) return m[1]; if ((m = s.match(/^(\d+)h$/))) return String(+m[1] * 60); if ((m = s.match(/^(\d*)D$/))) return m[1] && m[1] !== "1" ? m[1] + "D" : "D"; if ((m = s.match(/^(\d*)sem$/))) return m[1] && m[1] !== "1" ? m[1] + "W" : "W"; if ((m = s.match(/^(\d*)mes$/))) return m[1] && m[1] !== "1" ? m[1] + "M" : "M"; if ((m = s.match(/^(\d*)año$/))) return String((+(m[1] || 1)) * 12) + "M"; return s; };
+  const tfP = __tfP(tf);
   const getSt = (node, init) => { let v = curCtx.S.get(node); if (!v) { v = init(); curCtx.S.set(node, v); } return v; };
   const __na = v => v == null || (typeof v === "number" && !Number.isFinite(v));
   const __tr = v => v !== false && v != null && v !== 0 && !Number.isNaN(v);
@@ -823,7 +991,12 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   const input = defFn((nd, defval, title, type, _1, _2, _3, _4, _5, kw = {}) => {
     const isSrc = defval && typeof defval === "object" && defval.__src, def = isSrc ? defval.__src : defval;
     let label = inpMap.get(nd);
-    if (!label) { const base = title || kw.__fb || ("Parámetro " + (inputs.length + 1)); label = base; let k = 2; while (inputs.includes(label)) label = `${base} (${k++})`; inpMap.set(nd, label); inputs.push(label); }
+    if (!label) {
+      const base = title || kw.__fb || ("Parámetro " + (inputs.length + 1)); label = base;
+      let k = 2; while (inputs.includes(label)) label = `${base} (${k++})`;
+      inpMap.set(nd, label); inputs.push(label);
+      if (type === "timeframe" || type === "resolution" || (typeof type === "function" && type === input.timeframe)) tfInps.add(label);
+    }
     const chosen = vals && label in vals ? vals[label] : def;
     if (isSrc || type === "source") return builtins[chosen] ? builtins[chosen][_i] : c[_i];
     return chosen;
@@ -834,7 +1007,9 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   input.string = defFn((nd, d, t, _1, _2, kw = {}) => input(nd, d, t, "string", 0, 0, 0, null, "", kw), ["defval","title","options","tooltip"], null, true, true);
   input.color = defFn((nd, d, t, _1, kw = {}) => input(nd, d || "#4aa8ff", t, "color", 0, 0, 0, null, "", kw), ["defval","title","tooltip"], null, true, true);
   input.source = defFn((nd, d, t, _1, kw = {}) => input(nd, d || { __src: "close" }, t, "source", 0, 0, 0, null, "", kw), ["defval","title","tooltip"], null, true, true);
-  input.enum = input.string; input.timeframe = input.string; input.session = input.string; input.symbol = input.string; input.price = input.float; input.time = input.int;
+  input.timeframe = defFn((nd, d, t, _1, _2, kw = {}) => input(nd, d ?? "", t, "timeframe", 0, 0, 0, null, "", kw), ["defval","title","options","tooltip"], null, true, true);
+  input.enum = input.string; input.session = input.string; input.symbol = input.string; input.price = input.float; input.time = input.int;
+  input.integer = "int"; input.bool_t = "bool"; input.float_t = "float"; input.string_t = "string"; input.source_t = "source"; input.resolution = "timeframe"; input.timeframe_t = "timeframe";
 
   const plot = defFn((nd, ser, title, _c, _w, _s, _tp, _hb, off, _j, _e, _sl, disp, _fo, kw = {}) => {
     let p = plotsMap.get(nd);
@@ -854,17 +1029,73 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   }, ["condition","title","message"], null, true);
 
   const stub = new Proxy(() => stub, { get: (_, p) => p === Symbol.toPrimitive ? () => null : stub, apply: () => stub });
+  const indicator = defFn((title, shorttitle, overlay, _f, _p, _s, _m, _ml, _mlb, _epz, _mbc, _cbc, timeframeArg, _tfg, kw = {}) => {
+    if (typeof shorttitle === "boolean") overlay = shorttitle;
+    const tfa = timeframeArg !== undefined ? timeframeArg : kw.timeframe;
+    meta = { name: title || "Script", overlay: !!overlay, timeframe: tfa != null ? String(tfa) : "", hasTf: tfa !== undefined };
+  }, ["title","shorttitle","overlay","format","precision","scale","max_bars_back","max_lines_count","max_labels_count","explicit_plot_zorder","max_boxes_count","calc_bars_count","timeframe","timeframe_gaps"], null, false, true);
+  const strategy = new Proxy(defFn((title, shorttitle, overlay, _f, _p, _s, _m, _ml, _mlb, _epz, _mbc, _cbc, timeframeArg, _tfg, kw = {}) => {
+    if (typeof shorttitle === "boolean") overlay = shorttitle;
+    const tfa = timeframeArg !== undefined ? timeframeArg : kw.timeframe;
+    meta = { name: title || "Estrategia", overlay: !!overlay, timeframe: tfa != null ? String(tfa) : "", hasTf: tfa !== undefined };
+  }, ["title","shorttitle","overlay","format","precision","scale","max_bars_back","max_lines_count","max_labels_count","explicit_plot_zorder","max_boxes_count","calc_bars_count","timeframe","timeframe_gaps"], null, false, true), { get: (t, p) => p in t ? t[p] : stub });
+  const ticker = { heikinashi: s => ({ __ha: s || sym, toString: () => s || sym, valueOf: () => s || sym }), renko: s => s || sym, kagi: s => s || sym, linebreak: s => s || sym, pointfigure: s => s || sym, standard: s => s || sym, new: (_p, t) => t || sym, inherit: (_f, t) => t || sym, modify: s => s || sym, toString: () => sym, valueOf: () => sym };
+  const timeframeObj = { period: tfP, main_period: tfP, isintraday: /^\d+$/.test(tfP), isdaily: /D$/.test(tfP), isweekly: /W$/.test(tfP), ismonthly: /M$/.test(tfP), isdwm: /[DWM]$/.test(tfP), isminutes: /^\d+$/.test(tfP), multiplier: parseInt(tfP) || 1, in_seconds: t => t ? tfToSecWorker(t, stepSec) : stepSec,
+    change: defFn((nd, t) => { const st = getSt(nd, () => ({ p: null })), k = Math.floor(tm[_i] / tfToSecWorker(t, 86400)); const ch = st.p !== null && st.p !== k; st.p = k; return ch; }, ["timeframe"], null, true) };
+  const requestObj = {
+    security: defFn((nd, s, t, e, _gaps, lookahead) => {
+      const myPath = ctxPath + ":" + (nd?.sid || ""), isHa = !!(s && s.__ha);
+      if (ctx._inSec) {
+        const val = (isHa && e === c[_i]) ? ohlc4[_i] : e;
+        if (ctx._secPath === myPath && ctx._cap) ctx._cap[_i] = val;
+        return val;
+      }
+      const sameSym = !s || isHa || s === sym || s === "syminfo.tickerid" || s === "syminfo.ticker";
+      const targetTfKey = pineTfToKey(t), wantTf = !!(targetTfKey && targetTfKey !== tf);
+      const wantCustomHtf = !targetTfKey && typeof t === "string" && t && t !== tfP && tfToSecWorker(t, stepSec) > stepSec;
+      if (wantTf || wantCustomHtf || isHa) {
+        const secKey = myPath + "|" + (t || "") + "|" + (isHa ? 1 : 0) + "|" + (lookahead || 0) + "|" + (sameSym ? "" : String(s));
+        let ent = secCache.get(secKey);
+        if (!ent) {
+          try {
+            const targetSym = sameSym ? sym : String(s);
+            let secBars = null;
+            if (wantTf) {
+              secBars = sameSym ? ctx.mtfMap?.[targetTfKey] : ctx.mtfMap?.[targetSym + "|" + targetTfKey];
+              if (!secBars && ctx._needMtf) ctx._needMtf.add(targetSym === sym ? targetTfKey : (targetSym + "|" + targetTfKey));
+              if (!secBars && sameSym && tfToSecWorker(targetTfKey, stepSec) > stepSec) secBars = getHtfBarsWorker(arr, t, false);
+              if (secBars && isHa) secBars = toHaBarsWorker(secBars);
+            } else if (sameSym && (wantCustomHtf || isHa)) {
+              secBars = getHtfBarsWorker(arr, (isHa && (!t || t === tfP || targetTfKey === tf)) ? tf : t, isHa);
+            }
+            if (secBars && secBars.length) {
+              const secOut = new Array(secBars.length).fill(null);
+              runScriptWorker(code, vals, secBars, { sym: targetSym, tf: targetTfKey || tf, _inSec: true, _secPath: myPath, _cap: secOut, allowAutoTf: false, _needMtf: ctx._needMtf });
+              ent = { mapped: mapMtfSeriesWorker(arr, secBars, secOut, tf, targetTfKey || (t || tf)) };
+            } else {
+              ent = { mapped: new Array(_len).fill(null) };
+            }
+            secCache.set(secKey, ent);
+          } catch { ent = { mapped: new Array(_len).fill(null) }; secCache.set(secKey, ent); }
+        }
+        return ent.mapped[_i];
+      }
+      return (isHa && e === c[_i]) ? ohlc4[_i] : e;
+    }, ["symbol","timeframe","expression","gaps","lookahead","ignore_invalid_symbol"], null, true, true),
+    security_lower_tf: defFn((_s, _t, e) => [e], ["symbol","timeframe","expression"])
+  };
   const env = {
     get open() { return o[_i]; }, get high() { return h[_i]; }, get low() { return l[_i]; }, get close() { return c[_i]; },
     get volume() { return vol[_i]; }, get time() { return tm[_i] * 1000; }, get hl2() { return hl2[_i]; }, get hlc3() { return hlc3[_i]; }, get ohlc4() { return ohlc4[_i]; }, get hlcc4() { return hlcc4[_i]; }, get tr() { return tr[_i]; },
     get bar_index() { return _i; }, get last_bar_index() { return _len - 1; }, get timenow() { return Date.now(); },
-    ta, math, color, input, plot, plotshape, plotchar: plotshape, plotarrow: () => {}, alertcondition, hline: () => {}, fill: () => {}, bgcolor: () => {}, barcolor: () => {}, indicator: () => {}, study: () => {}, strategy: Object.assign(() => {}, stub), alert: stub,
+    ta, math, color, input, plot, plotshape, plotchar: plotshape, plotarrow: () => {}, alertcondition, hline: () => {}, fill: () => {}, bgcolor: () => {}, barcolor: () => {}, indicator, study: indicator, strategy, alert: stub,
     shape: { xcross:"xcross",cross:"cross",triangleup:"triangleup",triangledown:"triangledown",flag:"flag",circle:"circle",arrowup:"arrowup",arrowdown:"arrowdown",labelup:"labelup",labeldown:"labeldown",square:"square",diamond:"diamond" },
     location: { abovebar:"abovebar",belowbar:"belowbar",top:"top",bottom:"bottom",absolute:"absolute" }, display: { none:0, all:15 }, size: { auto:"auto",tiny:"tiny",small:"small",normal:"normal",large:"large",huge:"huge" },
     extend: { none:"none",right:"right",left:"left",both:"both" }, xloc: { bar_index:"bar_index",bar_time:"bar_time" }, yloc: { price:"price",abovebar:"abovebar",belowbar:"belowbar" }, position: { top_right:"tr" },
     barstate: { get isfirst() { return _i === 0; }, get islast() { return _i === _len - 1; }, isconfirmed: true, ishistory: true, isrealtime: false },
-    syminfo: { ticker: ctx.sym || "", tickerid: ctx.sym || "" }, timeframe: { period: ctx.tf || "1D", change: defFn((nd, t) => { const st = getSt(nd, () => ({ p: null })), k = Math.floor(tm[_i] / (TF_SEC[t] || 86400)); const ch = st.p !== null && st.p !== k; st.p = k; return ch; }, ["timeframe"], null, true) },
-    request: { security: defFn((_nd, _s, _t, e) => e, ["symbol","timeframe","expression"], null, true) },
+    syminfo: { ticker: sym, tickerid: sym }, ticker, timeframe: timeframeObj,
+    tickerid: sym, heikinashi: ticker.heikinashi, security: requestObj.security,
+    request: requestObj,
     line: stub, label: stub, box: stub, table: stub, array: stub, str: { tostring: (x) => __na(x) ? "NaN" : String(x), tonumber: Number },
     nz: (x, r = 0) => __na(x) ? r : x, iff: (c0, a, b) => __tr(c0) ? a : b, fixnan: defFn((nd, s) => { const st = getSt(nd, () => ({ v: null })); if (!__na(s)) st.v = s; return st.v; }, ["source"], null, true),
     __na, int: x => __na(x) ? null : Math.trunc(Number(x)), float: x => __na(x) ? null : Number(x), bool: x => __tr(x), string: x => __na(x) ? "" : String(x),
@@ -980,7 +1211,31 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
     return { v: lastV };
   };
   const rootScope = {};
-  for (_i = 0; _i < _len; _i++) exBlock(prog.body, rootScope, false);
+  for (_i = 0; _i < _len; _i++) {
+    exBlock(prog.body, rootScope, false);
+    if (_i === 0 && !ctx._inSec && !ctx._inMtf && ctx.allowAutoTf !== false) {
+      const hasTfInp = tfInps.size > 0;
+      if (!hasTfInp || meta.hasTf) {
+        const tfLbl = inputs.includes("Temporalidad") ? (inputs.includes("Temporalidad del indicador") ? null : "Temporalidad del indicador") : "Temporalidad";
+        if (tfLbl) {
+          inputs.unshift(tfLbl);
+          const chosenTf = (vals && tfLbl in vals) ? vals[tfLbl] : (meta.timeframe || "");
+          const targetTf = pineTfToKey(chosenTf);
+          const customHtf = !targetTf && chosenTf && chosenTf !== "Gráfico" && !/^chart$/i.test(String(chosenTf)) && tfToSecWorker(chosenTf, stepSec) > stepSec;
+          if ((targetTf && targetTf !== tf) || customHtf) {
+            const mtfArr = targetTf ? ctx.mtfMap?.[targetTf] : getHtfBarsWorker(arr, chosenTf, false);
+            if (!mtfArr || !mtfArr.length) {
+              if (targetTf && ctx._needMtf) ctx._needMtf.add(targetTf);
+              return { plots: [], shapes: [], alertconds: [] };
+            }
+            const effTf = targetTf || chosenTf;
+            const mRes = runScriptWorker(code, vals, mtfArr, { ...ctx, tf: effTf, _inMtf: true });
+            return mapMtfResWorker(mRes, arr, mtfArr, tf, effTf);
+          }
+        }
+      }
+    }
+  }
   return { plots: [...plotsMap.values()], shapes: [...shapesMap.values()], alertconds: [...acMap.values()] };
 }
 
@@ -1029,11 +1284,11 @@ function evalCond(c, runMap, arr, idx) {
 }
 
 const BUILTIN_CODES = {
-  sma: `const n = input("Periodos", 20); plot(sma(close, n), {title:"SMA "+n})`,
-  ema: `const n = input("Periodos", 50); plot(ema(close, n), {title:"EMA "+n})`,
+  sma: `const n = input("Periodos", 20), tf = input("Temporalidad", "Gráfico"), suf = tf && tf !== "Gráfico" ? " (" + tfLabel(tf) + ")" : ""; plot(mtfMa("sma", close, n, tf), {title:"SMA "+n+suf})`,
+  ema: `const n = input("Periodos", 50), tf = input("Temporalidad", "Gráfico"), suf = tf && tf !== "Gráfico" ? " (" + tfLabel(tf) + ")" : ""; plot(mtfMa("ema", close, n, tf), {title:"EMA "+n+suf})`,
   bb: `const n = input("Periodos", 20), k = input("Desviaciones", 2), m = sma(close, n), sd = stdev(close, n); plot(m,{title:"Media"}); plot(add(m,mul(sd,k)),{title:"Superior"}); plot(sub(m,mul(sd,k)),{title:"Inferior"})`,
   vwap: `let pv=0,v=0,day=null;const out=[];for(let i=0;i<close.length;i++){const d=Math.floor(time[i]/86400);if(d!==day){day=d;pv=0;v=0}pv+=hlc3[i]*volume[i];v+=volume[i];out.push(v?pv/v:null)}plot(out,{title:"VWAP"})`,
-  cross: `const f=ema(close,input("Rápida",9)),s=ema(close,input("Lenta",21));plot(f,{title:"Rápida"});plot(s,{title:"Lenta"});plotshape(crossover(f,s),{text:"Compra"});plotshape(crossunder(f,s),{text:"Venta"})`,
+  cross: `const tf=input("Temporalidad","Gráfico"),suf=tf&&tf!=="Gráfico"?" ("+tfLabel(tf)+")":"",f=mtfMa("ema",close,input("Rápida",9),tf),s=mtfMa("ema",close,input("Lenta",21),tf);plot(f,{title:"Rápida"+suf});plot(s,{title:"Lenta"+suf});plotshape(crossover(f,s),{text:"Compra"});plotshape(crossunder(f,s),{text:"Venta"})`,
   rsi: `plot(rsi(close, input("Periodos", 14)), {title:"RSI"})`,
   macd: `const m=sub(ema(close,input("Rápida",12)),ema(close,input("Lenta",26))),sig=ema(m,input("Señal",9));plot(sub(m,sig),{title:"Histograma"});plot(m,{title:"MACD"});plot(sig,{title:"Señal"})`,
   stoch: `const n=input("Periodos %K",14),s=input("Suavizado %D",3),hh=highest(high,n),ll=lowest(low,n),k=close.map((c,i)=>hh[i]==null?null:100*(c-ll[i])/((hh[i]-ll[i])||1));plot(k,{title:"%K"});plot(sma(k,s),{title:"%D"})`,
@@ -1046,10 +1301,59 @@ async function hashKey(prefix, s) {
   return prefix + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+const SYNC_INDEX_KEY = "sync_index";
+const _knownSyncKeys = new Set();
+const _cronBarSeen = new Map();
+
+async function getSyncIndex(env) {
+  try {
+    const raw = await env.SYNC_KV.get(SYNC_INDEX_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        arr.forEach(k => _knownSyncKeys.add(k));
+        return arr.slice(0, 8);
+      }
+    }
+  } catch {}
+  try {
+    const names = (await env.SYNC_KV.list({ prefix: "sync:" })).keys.slice(0, 8).map(k => k.name);
+    names.forEach(k => _knownSyncKeys.add(k));
+    if (names.length) {
+      try { await env.SYNC_KV.put(SYNC_INDEX_KEY, JSON.stringify(names)); } catch {}
+    }
+    return names;
+  } catch {
+    return [..._knownSyncKeys].slice(0, 8);
+  }
+}
+
+async function ensureSyncIndexed(env, kvKey) {
+  if (!kvKey || _knownSyncKeys.has(kvKey)) return;
+  let names = [];
+  try {
+    const raw = await env.SYNC_KV.get(SYNC_INDEX_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) names = arr;
+    } else {
+      try {
+        names = (await env.SYNC_KV.list({ prefix: "sync:" })).keys.slice(0, 32).map(k => k.name);
+      } catch {}
+    }
+  } catch {}
+  names.forEach(k => _knownSyncKeys.add(k));
+  if (!_knownSyncKeys.has(kvKey)) {
+    const next = [kvKey, ...names.filter(k => k !== kvKey)].slice(0, 32);
+    _knownSyncKeys.add(kvKey);
+    try { await env.SYNC_KV.put(SYNC_INDEX_KEY, JSON.stringify(next)); } catch {}
+  }
+}
+
 async function runAlertsCheck(env, onlyKvKey = null) {
   const diag = { keys: 0, priceAlerts: 0, indAlerts: 0, prices: {}, triggered: [], errors: [] };
   if (!env.SYNC_KV) { diag.errors.push("Falta SYNC_KV"); return diag; }
-  const keyNames = onlyKvKey ? [onlyKvKey] : (await env.SYNC_KV.list({ prefix: "sync:" })).keys.slice(0, 8).map(k => k.name);
+  const keyNames = onlyKvKey ? [onlyKvKey] : await getSyncIndex(env);
   for (const name of keyNames) {
     const raw = await env.SYNC_KV.get(name); if (!raw) continue;
     let data; try { data = JSON.parse(raw); } catch { continue; }
@@ -1119,13 +1423,37 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       try { arr = await fetchBarsWorker(g.sym, g.tf); } catch (e) { diag.errors.push(g.sym + " (" + g.tf + "): " + e.message); }
       if (!arr.length) continue;
       diag.prices[g.sym + "@" + g.tf] = arr[arr.length - 1].close;
+      const mtfMap = {};
+      const loadMtfKey = async (mk) => {
+        if (!mk || mk in mtfMap) return;
+        const bIdx = mk.indexOf("|");
+        const reqSym = bIdx >= 0 ? mk.slice(0, bIdx) : g.sym;
+        const reqTf = bIdx >= 0 ? mk.slice(bIdx + 1) : mk;
+        if (!TF_SEC[reqTf] || (reqSym === g.sym && reqTf === g.tf)) { mtfMap[mk] = arr; return; }
+        if (sub >= 40) { mtfMap[mk] = []; return; }
+        sub++;
+        try { mtfMap[mk] = await fetchBarsWorker(reqSym, reqTf); }
+        catch (e) { mtfMap[mk] = []; diag.errors.push(reqSym + " (" + reqTf + "): " + e.message); }
+      };
+      for (const a of g.list) {
+        for (const c of a.conds) for (const r of [c.left, c.right]) {
+          if ((r.type !== "plot" && r.type !== "signal") || !r.vals) continue;
+          for (const v of Object.values(r.vals)) {
+            if (typeof v !== "string") continue;
+            const tk = pineTfToKey(v);
+            if (tk && tk !== g.tf) await loadMtfKey(tk);
+          }
+        }
+      }
       const runMap = new Map();
       for (const a of g.list) {
         try {
           const idx = a.freq === "on_close" ? arr.length - 2 : arr.length - 1;
           if (idx < 0) continue;
           const bTime = arr[idx].time;
-          if (a.freq === "on_close") { if (a.lastBarTime === -1) { a.lastBarTime = bTime; changed = true; continue; } if (bTime <= (a.lastBarTime || 0)) continue; }
+          const seenKey = name + "|" + a.id;
+          const seenT = Math.max(a.lastBarTime || 0, _cronBarSeen.get(seenKey) || 0);
+          if (a.freq === "on_close") { if (a.lastBarTime === -1) { a.lastBarTime = bTime; _cronBarSeen.set(seenKey, bTime); changed = true; continue; } if (bTime <= seenT) continue; }
           else if (a.freq === "per_bar") { if (bTime <= (a.lastBarTime || 0)) continue; }
 
           let err = null;
@@ -1133,15 +1461,25 @@ async function runAlertsCheck(env, onlyKvKey = null) {
             if ((r.type !== "plot" && r.type !== "signal") || runMap.has(r.key)) continue;
             const scCode = BUILTIN_CODES[r.sid] || scriptsById.get(r.sid)?.code;
             if (!scCode) { err = "Falta script " + r.sid; continue; }
-            try { runMap.set(r.key, runScriptWorker(scCode, r.vals, arr, { sym: g.sym, tf: g.tf })); }
+            const allowAutoTf = r.sid !== "vpvr" && r.sid !== "vpfr";
+            try {
+              const needMtf = new Set();
+              let res = runScriptWorker(scCode, r.vals, arr, { sym: g.sym, tf: g.tf, mtfMap, allowAutoTf, _needMtf: needMtf });
+              const missing = [...needMtf].filter(mk => !(mk in mtfMap));
+              if (missing.length) {
+                for (const mk of missing) await loadMtfKey(mk);
+                res = runScriptWorker(scCode, r.vals, arr, { sym: g.sym, tf: g.tf, mtfMap, allowAutoTf });
+              }
+              runMap.set(r.key, res);
+            }
             catch (e) { err = e.message; }
           }
           if (err) { diag.errors.push(g.sym + ": " + err); continue; }
 
           const matched = a.logic === "OR" ? a.conds.some(c => evalCond(c, runMap, arr, idx)) : a.conds.every(c => evalCond(c, runMap, arr, idx));
-          if (a.freq === "on_close") { a.lastBarTime = bTime; changed = true; }
+          if (a.freq === "on_close") { if (_cronBarSeen.size > 2000) _cronBarSeen.clear(); _cronBarSeen.set(seenKey, bTime); }
           if (matched) {
-            a.lastBarTime = bTime; a.hits = (a.hits || 0) + 1; a.updatedAt = Date.now();
+            a.lastBarTime = bTime; _cronBarSeen.set(seenKey, bTime); a.hits = (a.hits || 0) + 1; a.updatedAt = Date.now();
             const cnt = a.maxHits > 0 ? ` (${a.hits}/${a.maxHits})` : "";
             const sigMsg = a.conds.map(c => c.left.msg).find(Boolean) || "";
             const sum = a.conds.map(c => c.left.type === "signal" || c.op === "true" ? c.left.label : `${c.left.label} ${c.op} ${c.right.type === "val" ? c.right.val : c.right.label}`).join(a.logic === "OR" ? " O " : " Y ");
@@ -1159,13 +1497,15 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       }
     }
 
-    if (changed) { data.alertLog = log.slice(0, 50); data.syncAt = Date.now(); await env.SYNC_KV.put(name, JSON.stringify(data)); }
+    if (changed) { data.alertLog = log.slice(0, 50); data.syncAt = Date.now(); try { await env.SYNC_KV.put(name, JSON.stringify(data)); } catch (e) { diag.errors.push("KV put: " + (e?.message || String(e))); } }
     for (const n of notifs) {
       if (sub >= 48) break;
       if (n.dedupId) {
-        const dk = await hashKey("al_sent:", n.dedupId);
-        if (await env.SYNC_KV.get(dk)) continue;
-        await env.SYNC_KV.put(dk, "1", { expirationTtl: 300 });
+        try {
+          const dk = await hashKey("al_sent:", n.dedupId);
+          if (await env.SYNC_KV.get(dk)) continue;
+          await env.SYNC_KV.put(dk, "1", { expirationTtl: 300 });
+        } catch {}
       }
       sub++;
       try { await sendPush(cfg, n.title, n.body); } catch (e) { diag.errors.push("Telegram: " + e.message); }
@@ -1178,6 +1518,7 @@ export default {
   async fetch(request, env) {
     const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Sync-Key" };
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+    try {
     const u = new URL(request.url);
     const kvKeyOf = (sec) => hashKey("sync:", "pm-sync:" + sec);
 
@@ -1211,6 +1552,7 @@ export default {
         if (body.length > 2 * 1024 * 1024) return Response.json({ ok: false, error: "Datos demasiado grandes" }, { status: 413, headers: cors });
         try { JSON.parse(body); } catch { return Response.json({ ok: false, error: "JSON inválido" }, { status: 400, headers: cors }); }
         await env.SYNC_KV.put(kvKey, body);
+        await ensureSyncIndexed(env, kvKey);
         return Response.json({ ok: true }, { headers: { ...cors, "Cache-Control": "no-store" } });
       }
       return new Response("Method not allowed", { status: 405, headers: cors });
@@ -1226,6 +1568,9 @@ export default {
     }
     const res = await fetch(target, { headers: UA, cf: { cacheTtl: 8, cacheEverything: true } });
     return new Response(res.body, { status: res.status, headers: { ...cors, "Content-Type": res.headers.get("Content-Type") || "application/json", "Cache-Control": "public, max-age=8" } });
+    } catch (e) {
+      return Response.json({ ok: false, error: e?.message || String(e) }, { status: 500, headers: cors });
+    }
   },
   async scheduled(_event, env) { await runAlertsCheck(env); }
 };
