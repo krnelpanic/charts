@@ -6,6 +6,9 @@
   "kv_namespaces": [
     { "binding": "SYNC_KV" }
   ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
   "vars": {
     "APP_URL": "https://charts.ct.ws/"
   }
