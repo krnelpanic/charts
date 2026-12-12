@@ -1350,6 +1350,53 @@ async function ensureSyncIndexed(env, kvKey) {
   }
 }
 
+const DEL_TTL_W = 30 * 86400000;
+function pruneDelW(m, now = Date.now()) {
+  const o = {}, cut = now - DEL_TTL_W;
+  if (m && typeof m === "object") for (const [k, v] of Object.entries(m)) { const ts = +v || 0; if (ts > cut) o[k] = ts; }
+  return o;
+}
+function mergeDelW(a, b, now = Date.now()) {
+  const pA = pruneDelW(a, now), pB = pruneDelW(b, now), o = { ...pA };
+  for (const [k, v] of Object.entries(pB)) o[k] = Math.max(o[k] || 0, v);
+  return o;
+}
+function sameJsonW(a, b) { try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; } }
+function mergeAlertArrW(baseArr, incArr, delMap, baseFb, incFb) {
+  const map = new Map();
+  for (const it of (Array.isArray(baseArr) ? baseArr : [])) {
+    if (!it || !it.id) continue;
+    const ts = +it.updatedAt || +baseFb || 0, d = delMap[it.id] || 0;
+    if (d && d >= ts) continue;
+    map.set(it.id, { it, ts });
+  }
+  for (const it of (Array.isArray(incArr) ? incArr : [])) {
+    if (!it || !it.id) continue;
+    const ts = +it.updatedAt || +incFb || 0, d = delMap[it.id] || 0;
+    if (d && d >= ts) continue;
+    const prev = map.get(it.id);
+    if (!prev) { map.set(it.id, { it, ts }); continue; }
+    if (sameJsonW(prev.it, it)) continue;
+    const iUp = +it.updatedAt || 0, bUp = +prev.it.updatedAt || 0;
+    if (iUp > bUp) {
+      if ((prev.it.hits || 0) > (it.hits || 0) && iUp < (+baseFb || 0)) continue;
+      map.set(it.id, { it, ts });
+    } else if (bUp === iUp && (it.hits || 0) > (prev.it.hits || 0)) {
+      map.set(it.id, { it, ts });
+    }
+  }
+  return Array.from(map.values(), x => x.it);
+}
+function mergeLogW(a, b, clearedAt) {
+  const seen = new Map();
+  [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].forEach(l => {
+    if (!l || !l.t || l.t <= clearedAt) return;
+    const k = `${l.t}|${l.s}|${l.kind || "p"}|${l.price ?? ""}|${l.hit ?? ""}`;
+    if (!seen.has(k)) seen.set(k, l);
+  });
+  return Array.from(seen.values()).sort((x, y) => y.t - x.t).slice(0, 50);
+}
+
 async function runAlertsCheck(env, onlyKvKey = null) {
   const diag = { keys: 0, priceAlerts: 0, indAlerts: 0, prices: {}, triggered: [], errors: [] };
   if (!env.SYNC_KV) { diag.errors.push("Falta SYNC_KV"); return diag; }
@@ -1453,7 +1500,7 @@ async function runAlertsCheck(env, onlyKvKey = null) {
           const bTime = arr[idx].time;
           const seenKey = name + "|" + a.id;
           const seenT = Math.max(a.lastBarTime || 0, _cronBarSeen.get(seenKey) || 0);
-          if (a.freq === "on_close") { if (a.lastBarTime === -1) { a.lastBarTime = bTime; _cronBarSeen.set(seenKey, bTime); changed = true; continue; } if (bTime <= seenT) continue; }
+          if (a.freq === "on_close") { if (a.lastBarTime === -1) { a.lastBarTime = bTime; a.updatedAt = Math.max(+a.updatedAt || 0, Date.now()); _cronBarSeen.set(seenKey, bTime); changed = true; continue; } if (bTime <= seenT) continue; }
           else if (a.freq === "per_bar") { if (bTime <= (a.lastBarTime || 0)) continue; }
 
           let err = null;
@@ -1497,7 +1544,25 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       }
     }
 
-    if (changed) { data.alertLog = log.slice(0, 50); data.syncAt = Date.now(); try { await env.SYNC_KV.put(name, JSON.stringify(data)); } catch (e) { diag.errors.push("KV put: " + (e?.message || String(e))); } }
+    if (changed) {
+      const putAt = Date.now();
+      let toPut = { ...data, alertLog: log.slice(0, 50), syncAt: putAt };
+      try {
+        const latestRaw = await env.SYNC_KV.get(name);
+        if (latestRaw) {
+          const latest = JSON.parse(latestRaw);
+          if (latest && typeof latest === "object") {
+            const lAt = +latest.syncAt || 0, clearedAt = Math.max(+latest.alertLogClearedAt || 0, +data.alertLogClearedAt || 0);
+            const mDel = mergeDelW(latest.deletedAlerts, data.deletedAlerts, putAt);
+            const mAlerts = mergeAlertArrW(latest.alerts, data.alerts, mDel, lAt, putAt);
+            const mInds = mergeAlertArrW(latest.indAlerts, data.indAlerts, mDel, lAt, putAt);
+            const mLog = mergeLogW(latest.alertLog, log, clearedAt);
+            toPut = { ...latest, alerts: mAlerts, indAlerts: mInds, alertLog: mLog, deletedAlerts: mDel, alertLogClearedAt: clearedAt, syncAt: Math.max(lAt + 1, +data.syncAt || 0, putAt) };
+          }
+        }
+      } catch {}
+      try { await env.SYNC_KV.put(name, JSON.stringify(toPut)); } catch (e) { diag.errors.push("KV put: " + (e?.message || String(e))); }
+    }
     for (const n of notifs) {
       if (sub >= 48) break;
       if (n.dedupId) {
@@ -1550,10 +1615,47 @@ export default {
       if (request.method === "POST" || request.method === "PUT") {
         const body = await request.text();
         if (body.length > 2 * 1024 * 1024) return Response.json({ ok: false, error: "Datos demasiado grandes" }, { status: 413, headers: cors });
-        try { JSON.parse(body); } catch { return Response.json({ ok: false, error: "JSON inválido" }, { status: 400, headers: cors }); }
-        await env.SYNC_KV.put(kvKey, body);
+        let inc;
+        try { inc = JSON.parse(body); } catch { return Response.json({ ok: false, error: "JSON inválido" }, { status: 400, headers: cors }); }
+        let cur = null;
+        try { const rawCur = await env.SYNC_KV.get(kvKey); if (rawCur) cur = JSON.parse(rawCur); } catch {}
+        const nowTs = Date.now();
+        let out;
+        if (cur && typeof cur === "object") {
+          const curAt = +cur.syncAt || 0, incAt = +inc.syncAt || 0;
+          const clearedAt = Math.max(+cur.alertLogClearedAt || 0, +inc.alertLogClearedAt || 0);
+          const delMap = mergeDelW(cur.deletedAlerts, inc.deletedAlerts, nowTs);
+          const mAlerts = mergeAlertArrW(cur.alerts, inc.alerts, delMap, curAt, incAt);
+          const mInds = mergeAlertArrW(cur.indAlerts, inc.indAlerts, delMap, curAt, incAt);
+          const mLog = mergeLogW(cur.alertLog, inc.alertLog, clearedAt);
+          out = {
+            ...(incAt >= curAt ? inc : cur),
+            syncAt: Math.max(incAt, curAt + 1, nowTs),
+            alerts: mAlerts,
+            indAlerts: mInds,
+            alertLog: mLog,
+            deletedAlerts: delMap,
+            alertLogClearedAt: clearedAt
+          };
+        } else {
+          out = {
+            ...inc,
+            syncAt: Math.max(+inc.syncAt || 0, nowTs),
+            deletedAlerts: pruneDelW(inc.deletedAlerts, nowTs),
+            alertLogClearedAt: +inc.alertLogClearedAt || 0
+          };
+        }
+        await env.SYNC_KV.put(kvKey, JSON.stringify(out));
         await ensureSyncIndexed(env, kvKey);
-        return Response.json({ ok: true }, { headers: { ...cors, "Cache-Control": "no-store" } });
+        return Response.json({
+          ok: true,
+          syncAt: out.syncAt,
+          alerts: out.alerts || [],
+          indAlerts: out.indAlerts || [],
+          alertLog: out.alertLog || [],
+          deletedAlerts: out.deletedAlerts || {},
+          alertLogClearedAt: out.alertLogClearedAt || 0
+        }, { headers: { ...cors, "Cache-Control": "no-store" } });
       }
       return new Response("Method not allowed", { status: 405, headers: cors });
     }
