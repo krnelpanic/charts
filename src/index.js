@@ -1,3 +1,4 @@
+const WORKER_VER = 2;
 const YH_SYM = { "XAU/USD": "GC=F", "XAG/USD": "SI=F" };
 const toYahooSym = (s) => YH_SYM[s] || (/^[A-Z0-9]+\/[A-Z0-9]+$/i.test(s) ? s.replace("/", "") + "=X" : s);
 const EX_PREF = [["bf","BF:"],["byp","BYBITP:"],["by","BYBIT:"],["okxp","OKXP:"],["okx","OKX:"],["hl","HL:"],["bgp","BITGETP:"],["bg","BITGET:"],["der","DERIBIT:"]];
@@ -1581,11 +1582,12 @@ async function runAlertsCheck(env, onlyKvKey = null) {
 
 export default {
   async fetch(request, env) {
-    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Sync-Key" };
+    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Sync-Key", "Access-Control-Expose-Headers": "X-Worker-Version", "X-Worker-Version": String(WORKER_VER) };
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     try {
     const u = new URL(request.url);
     const kvKeyOf = (sec) => hashKey("sync:", "pm-sync:" + sec);
+    if (u.pathname === "/version") return Response.json({ ok: true, version: WORKER_VER }, { headers: { ...cors, "Cache-Control": "no-store" } });
 
     if (u.pathname === "/push-test") {
       const secret = (request.headers.get("X-Sync-Key") || "").trim();
@@ -1664,7 +1666,7 @@ export default {
       if (!target && (request.headers.get("Accept") || "").includes("text/html")) {
         const me = u.origin, app = (env.APP_URL || "").trim(), link = app ? app + (app.includes("#") ? "&" : "#") + "cf=" + encodeURIComponent(btoa(JSON.stringify({ p: me }))) : "";
         const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-        return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Worker activo</title><body style="font-family:system-ui;background:#10131a;color:#d7dce5;max-width:560px;margin:12vh auto;padding:0 16px;line-height:1.5"><h2>✓ Tu Worker está activo</h2><p>Esta es tu URL:</p><p><code style="background:#1a202b;padding:6px 8px;border-radius:6px;word-break:break-all">${esc(me)}</code></p>${link ? `<p><a href="${esc(link)}" style="display:inline-block;background:#2fbf8f;color:#10131a;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600">Conectar con la app</a></p>` : `<p>Pega esa URL en <b>Ajustes → Proxy</b> de la app.</p>`}`, { headers: { "Content-Type": "text/html; charset=utf-8", ...cors } });
+        return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Worker activo</title><body style="font-family:system-ui;background:#10131a;color:#d7dce5;max-width:560px;margin:12vh auto;padding:0 16px;line-height:1.5"><h2>✓ Tu Worker está activo (v${WORKER_VER})</h2><p>Esta es tu URL:</p><p><code style="background:#1a202b;padding:6px 8px;border-radius:6px;word-break:break-all">${esc(me)}</code></p>${link ? `<p><a href="${esc(link)}" style="display:inline-block;background:#2fbf8f;color:#10131a;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600">Conectar con la app</a></p>` : `<p>Pega esa URL en <b>Ajustes → Proxy</b> de la app.</p>`}`, { headers: { "Content-Type": "text/html; charset=utf-8", ...cors } });
       }
       return new Response("Worker activo.", { status: 400, headers: { "Content-Type": "text/plain; charset=utf-8", ...cors } });
     }
