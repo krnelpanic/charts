@@ -1,4 +1,4 @@
-const WORKER_VER = 2;
+const WORKER_VER = 3;
 const YH_SYM = { "XAU/USD": "GC=F", "XAG/USD": "SI=F" };
 const toYahooSym = (s) => YH_SYM[s] || (/^[A-Z0-9]+\/[A-Z0-9]+$/i.test(s) ? s.replace("/", "") + "=X" : s);
 const EX_PREF = [["bf","BF:"],["byp","BYBITP:"],["by","BYBIT:"],["okxp","OKXP:"],["okx","OKX:"],["hl","HL:"],["bgp","BITGETP:"],["bg","BITGET:"],["der","DERIBIT:"]];
@@ -874,7 +874,7 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
       },
       plot: (series, opt = {}) => { plots.push({ series: Array.isArray(series) ? series : [], title: opt.title || "", offset: opt.offset || 0 }); },
       hline: () => {},
-      plotshape: (cond, opt = {}) => { shapes.push({ cond: Array.isArray(cond) ? cond : [], text: opt.text || "", offset: opt.offset || 0 }); },
+      plotshape: (cond, opt = {}) => { shapes.push({ cond: Array.isArray(cond) ? cond : [], title: opt.title || "", text: opt.text || "", offset: opt.offset || 0 }); },
       alertcondition: (cond, title, message) => { alertconds.push({ cond: Array.isArray(cond) ? cond.map(Boolean) : [], title: title || "", message: message || "" }); }
     };
     const evJ = (n, sc) => {
@@ -1020,7 +1020,7 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   const plotshape = defFn((nd, cond, title, style, loc, col, off, text, _tc, _e, _sz, _sl, disp, _fo, kw = {}) => {
     if ((disp ?? kw.display) === 0) return;
     let s = shapesMap.get(nd);
-    if (!s) { s = { cond: new Array(_len).fill(false), text: text || "", offset: off || 0 }; shapesMap.set(nd, s); }
+    if (!s) { s = { cond: new Array(_len).fill(false), title: title || "", text: text || "", offset: off || 0 }; shapesMap.set(nd, s); }
     s.cond[_i] = col === null ? false : (loc === "absolute" ? !__na(cond) : __tr(cond));
   }, ["series","title","style","location","color","offset","text","textcolor","editable","size","show_last","display","force_overlay"], null, true, true);
   const alertcondition = defFn((nd, cond, title, message) => {
@@ -1085,6 +1085,18 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
     }, ["symbol","timeframe","expression","gaps","lookahead","ignore_invalid_symbol"], null, true, true),
     security_lower_tf: defFn((_s, _t, e) => [e], ["symbol","timeframe","expression"])
   };
+const __ax = (a, k) => k < 0 ? a.length + k : k;
+  const __mkArr = a => Object.assign(a, { get: k => a[__ax(a, k)] ?? null, set: (k, v) => { a[__ax(a, k)] = v; }, push: v => Array.prototype.push.call(a, v), pop: () => Array.prototype.pop.call(a), shift: () => Array.prototype.shift.call(a), unshift: v => Array.prototype.unshift.call(a, v), remove: k => a.splice(__ax(a, k), 1)[0] ?? null, insert: (k, v) => a.splice(__ax(a, k), 0, v), size: () => a.length, clear: () => { a.length = 0; }, sum: () => a.reduce((s, x) => s + (__na(x) ? 0 : x), 0), avg: () => a.length ? a.reduce((s, x) => s + (__na(x) ? 0 : x), 0) / a.length : null, min: () => a.length ? Math.min(...a) : null, max: () => a.length ? Math.max(...a) : null, includes: v => Array.prototype.includes.call(a, v), indexof: v => Array.prototype.indexOf.call(a, v), slice: (x, y) => __mkArr(Array.prototype.slice.call(a, x, y)), copy: () => __mkArr(Array.prototype.slice.call(a)), sort: () => Array.prototype.sort.call(a, (x, y) => x - y), reverse: () => Array.prototype.reverse.call(a), first: () => a[0] ?? null, last: () => a[a.length - 1] ?? null });
+  const arrayNS = new Proxy({
+    new_float: (n = 0, v = null) => __mkArr(new Array(n).fill(v)), new_int: (n = 0, v = null) => __mkArr(new Array(n).fill(v)), new_bool: (n = 0, v = false) => __mkArr(new Array(n).fill(v)), new_string: (n = 0, v = "") => __mkArr(new Array(n).fill(v)), new_color: (n = 0, v = null) => __mkArr(new Array(n).fill(v)), from: (...v) => __mkArr(v),
+    get: (a, k) => a ? (a[__ax(a, k)] ?? null) : null, set: (a, k, v) => { if (a) a[__ax(a, k)] = v; }, push: (a, v) => a && a.push(v), pop: a => a && a.pop(), shift: a => a && a.shift(), unshift: (a, v) => a && a.unshift(v),
+    remove: (a, k) => a ? (a.splice(__ax(a, k), 1)[0] ?? null) : null, insert: (a, k, v) => a && a.splice(__ax(a, k), 0, v), size: a => a ? a.length : 0, clear: a => { if (a) a.length = 0; },
+    sum: a => a ? a.reduce((s, x) => s + (__na(x) ? 0 : x), 0) : 0, avg: a => a && a.length ? arrayNS.sum(a) / a.length : null, min: a => a && a.length ? Math.min(...a) : null, max: a => a && a.length ? Math.max(...a) : null,
+    includes: (a, v) => a ? a.includes(v) : false, indexof: (a, v) => a ? a.indexOf(v) : -1, slice: (a, x, y) => a ? __mkArr(a.slice(x, y)) : __mkArr([]), copy: a => a ? __mkArr(a.slice()) : __mkArr([]),
+    binary_search_leftmost: (a, v) => { if (!a || !a.length) return 0; let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; } return lo < a.length && a[lo] === v ? lo : lo - 1; },
+    binary_search_rightmost: (a, v) => { if (!a || !a.length) return 0; let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= v) lo = m + 1; else hi = m; } return lo > 0 && a[lo - 1] === v ? lo - 1 : lo; },
+    sort: (a, o) => { if (a) Array.prototype.sort.call(a, (x, y) => o === "descending" || o === -1 ? y - x : x - y); return null; }, reverse: a => { if (a) Array.prototype.reverse.call(a); return null; }, first: a => a && a.length ? a[0] : null, last: a => a && a.length ? a[a.length - 1] : null
+  }, { get: (t, p) => p in t ? t[p] : () => __mkArr([]) });
   const env = {
     get open() { return o[_i]; }, get high() { return h[_i]; }, get low() { return l[_i]; }, get close() { return c[_i]; },
     get volume() { return vol[_i]; }, get time() { return tm[_i] * 1000; }, get hl2() { return hl2[_i]; }, get hlc3() { return hlc3[_i]; }, get ohlc4() { return ohlc4[_i]; }, get hlcc4() { return hlcc4[_i]; }, get tr() { return tr[_i]; },
@@ -1097,7 +1109,7 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
     syminfo: { ticker: sym, tickerid: sym }, ticker, timeframe: timeframeObj,
     tickerid: sym, heikinashi: ticker.heikinashi, security: requestObj.security,
     request: requestObj,
-    line: stub, label: stub, box: stub, table: stub, array: stub, str: { tostring: (x) => __na(x) ? "NaN" : String(x), tonumber: Number },
+    line: stub, label: stub, box: stub, table: stub, array: arrayNS, str: { tostring: (x) => __na(x) ? "NaN" : String(x), tonumber: Number },
     nz: (x, r = 0) => __na(x) ? r : x, iff: (c0, a, b) => __tr(c0) ? a : b, fixnan: defFn((nd, s) => { const st = getSt(nd, () => ({ v: null })); if (!__na(s)) st.v = s; return st.v; }, ["source"], null, true),
     __na, int: x => __na(x) ? null : Math.trunc(Number(x)), float: x => __na(x) ? null : Number(x), bool: x => __tr(x), string: x => __na(x) ? "" : String(x),
     sma: ta_sma, ema: ta_ema, rma: ta_rma, wma: ta_wma, vwma: ta_vwma, hma: ta_hma, rsi: ta_rsi, macd: ta_macd, bb: ta_bb, atr: ta_atr, stdev: ta_stdev, highest: ta_hi, lowest: ta_lo, change: ta_chg, roc: ta_roc, crossover: ta_xo, crossunder: ta_xu, cross: ta_x, rising: ta_ris, falling: ta_fal, valuewhen: ta_vw, barssince: ta_bs, pivothigh: ta_ph, pivotlow: ta_pl, supertrend: ta_st, dmi: ta_dmi, stoch: ta_stoch, cci: ta_cci, vwap: ta_vwap,
@@ -1265,7 +1277,7 @@ function refVal(ref, runMap, arr, i) {
       return ac ? !!ac.cond[i] : false;
     }
     let sh = (r.shapes || [])[ref.sigIdx];
-    if ((!sh || (ref.sigTitle && sh.text !== ref.sigTitle)) && ref.sigTitle) sh = (r.shapes || []).find(x => x.text === ref.sigTitle) || sh;
+    if ((!sh || (ref.sigTitle && (sh.text || sh.title) !== ref.sigTitle)) && ref.sigTitle) sh = (r.shapes || []).find(x => (x.text || x.title) === ref.sigTitle) || sh;
     if (!sh) return false;
     const si = i - (sh.offset ? Math.trunc(sh.offset) : 0);
     return si >= 0 && si < sh.cond.length ? sh.cond[si] === true : false;
