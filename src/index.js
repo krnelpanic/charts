@@ -1,4 +1,4 @@
-const WORKER_VER = 3;
+const WORKER_VER = 5;
 const YH_SYM = { "XAU/USD": "GC=F", "XAG/USD": "SI=F" };
 const toYahooSym = (s) => YH_SYM[s] || (/^[A-Z0-9]+\/[A-Z0-9]+$/i.test(s) ? s.replace("/", "") + "=X" : s);
 const EX_PREF = [["bf","BF:"],["byp","BYBITP:"],["by","BYBIT:"],["okxp","OKXP:"],["okx","OKX:"],["hl","HL:"],["bgp","BITGETP:"],["bg","BITGET:"],["der","DERIBIT:"]];
@@ -409,8 +409,9 @@ async function fetchBitgetBars(pair, perp, tfKey, lim) {
   return j.data.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
 }
 
-async function fetchBarsWorker(sym, tfKey, lim = 400) {
+async function fetchBarsWorker(sym, tfKey, lim = 100) {
   const p = parseSymEx(sym);
+  const rawLim = (tfKey === "3mes" || tfKey === "1año") ? Math.min(400, lim * (tfKey === "1año" ? 12 : 3)) : (p.ex === "der" && (tfKey === "1sem" || tfKey === "1mes")) ? Math.min(1000, lim * (tfKey === "1mes" ? 31 : 7)) : lim;
   let arr = [];
   if (p.ex === "t") {
     const yf = YH_TF[tfKey] || YH_TF["1D"], ys = encodeURIComponent(toYahooSym(sym));
@@ -427,42 +428,42 @@ async function fetchBarsWorker(sym, tfKey, lim = 400) {
   if (p.ex === "b") {
     try {
       const iv = BN_IV[tfKey] || "1d";
-      const j = await fetchJsonTry([`https://data-api.binance.vision/api/v3/klines?symbol=${p.pair}&interval=${iv}&limit=${lim}`, `https://api.binance.com/api/v3/klines?symbol=${p.pair}&interval=${iv}&limit=${lim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://data-api.binance.vision/api/v3/klines?symbol=${p.pair}&interval=${iv}&limit=${rawLim}`, `https://api.binance.com/api/v3/klines?symbol=${p.pair}&interval=${iv}&limit=${rawLim}`], { headers: UA });
       if (Array.isArray(j) && j.length) arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
     if (!arr.length) try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=spot&symbol=${p.pair}&interval=${BY_IV[tfKey] || "D"}&limit=${lim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=spot&symbol=${p.pair}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
       if (j?.retCode === 0 && Array.isArray(j.result?.list)) arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
-    if (!arr.length) try { arr = await fetchOkxBars(p.pair, false, tfKey, lim); } catch {}
-    if (!arr.length) try { arr = await fetchBitgetBars(p.pair, false, tfKey, lim); } catch {}
+    if (!arr.length) try { arr = await fetchOkxBars(p.pair, false, tfKey, rawLim); } catch {}
+    if (!arr.length) try { arr = await fetchBitgetBars(p.pair, false, tfKey, rawLim); } catch {}
     if (!arr.length) {
       const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/candles?type=${KC_IV[tfKey] || "1day"}&symbol=${toDashPair(p.pair)}`], { headers: UA });
-      if (j?.code === "200000" && Array.isArray(j.data)) arr = j.data.slice(0, lim).map(k => ({ time: +k[0], open: +k[1], close: +k[2], high: +k[3], low: +k[4], volume: +k[5] }));
+      if (j?.code === "200000" && Array.isArray(j.data)) arr = j.data.slice(0, rawLim).map(k => ({ time: +k[0], open: +k[1], close: +k[2], high: +k[3], low: +k[4], volume: +k[5] }));
     }
   } else if (p.ex === "bf") {
     try {
-      const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/klines?symbol=${p.pair}&interval=${BN_IV[tfKey] || "1d"}&limit=${lim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/klines?symbol=${p.pair}&interval=${BN_IV[tfKey] || "1d"}&limit=${rawLim}`], { headers: UA });
       if (Array.isArray(j) && j.length) arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
-    if (!arr.length) try { arr = await fetchOkxBars(p.pair, true, tfKey, lim); } catch {}
-    if (!arr.length) arr = await fetchBitgetBars(p.pair, true, tfKey, lim);
+    if (!arr.length) try { arr = await fetchOkxBars(p.pair, true, tfKey, rawLim); } catch {}
+    if (!arr.length) arr = await fetchBitgetBars(p.pair, true, tfKey, rawLim);
   } else if (p.ex === "by" || p.ex === "byp") {
     try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${p.pair}&interval=${BY_IV[tfKey] || "D"}&limit=${lim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${p.pair}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
       if (j?.retCode === 0 && Array.isArray(j.result?.list)) arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
-    if (!arr.length) arr = await fetchOkxBars(p.pair, p.ex === "byp", tfKey, lim);
+    if (!arr.length) arr = await fetchOkxBars(p.pair, p.ex === "byp", tfKey, rawLim);
   } else if (p.ex === "okx" || p.ex === "okxp") {
-    arr = await fetchOkxBars(p.pair, p.ex === "okxp", tfKey, lim);
+    arr = await fetchOkxBars(p.pair, p.ex === "okxp", tfKey, rawLim);
   } else if (p.ex === "bg" || p.ex === "bgp") {
-    arr = await fetchBitgetBars(p.pair, p.ex === "bgp", tfKey, lim);
+    arr = await fetchBitgetBars(p.pair, p.ex === "bgp", tfKey, rawLim);
   } else if (p.ex === "hl") {
-    const step = TF_SEC[tfKey] || 86400, end = Date.now(), start = Math.max(0, end - lim * step * 1000);
+    const step = TF_SEC[tfKey] || 86400, end = Date.now(), start = Math.max(0, end - rawLim * step * 1000);
     const j = await fetchJsonTry(["https://api.hyperliquid.xyz/info"], { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "candleSnapshot", req: { coin: p.coin, interval: HL_IV[tfKey] || "1d", startTime: start, endTime: end } }) });
     if (Array.isArray(j)) arr = j.map(k => ({ time: +k.t / 1000, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }));
   } else if (p.ex === "der") {
-    const step = (TF_SEC[tfKey] >= 86400 ? 86400 : (TF_SEC[tfKey] || 86400)) * 1000, end = Date.now(), start = Math.max(0, end - lim * step);
+    const step = (TF_SEC[tfKey] >= 86400 ? 86400 : (TF_SEC[tfKey] || 86400)) * 1000, end = Date.now(), start = Math.max(0, end - rawLim * step);
     const inst = (p.coin === "BTC" || p.coin === "ETH") ? p.coin + "-PERPETUAL" : p.coin + "_USDC-PERPETUAL";
     const j = await fetchJsonTry([`https://www.deribit.com/api/v2/public/get_tradingview_chart_data?instrument_name=${encodeURIComponent(inst)}&start_timestamp=${start}&end_timestamp=${end}&resolution=${DER_IV[tfKey] || "1D"}`], { headers: UA });
     const r = j?.result;
@@ -473,7 +474,7 @@ async function fetchBarsWorker(sym, tfKey, lim = 400) {
   }
   if (arr.length > 1) arr.sort((a, b) => a.time - b.time);
   if (tfKey === "3mes") arr = aggBars(arr, "q"); else if (tfKey === "1año") arr = aggBars(arr, "y");
-  return arr;
+  return arr.length > lim ? arr.slice(-lim) : arr;
 }
 
 // ================= Intérprete AST sin eval/new Function (Pine Script + JS) =================
@@ -840,6 +841,17 @@ function parseJsProg(code) {
   return { body };
 }
 
+const _astCache = new Map();
+function getCachedAst(kind, code) {
+  const k = kind + "|" + code;
+  let v = _astCache.get(k);
+  if (v) return v;
+  v = kind === "js" ? parseJsProg(code) : parsePineProg(code);
+  if (_astCache.size >= 80) _astCache.clear();
+  _astCache.set(k, v);
+  return v;
+}
+
 function runScriptWorker(code, vals, arr, ctx = {}) {
   const _len = arr.length;
   if (!_len) return { plots: [], shapes: [], alertconds: [] };
@@ -849,7 +861,7 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   const tr = arr.map((b, i) => i ? Math.max(b.high - b.low, Math.abs(b.high - c[i - 1]), Math.abs(b.low - c[i - 1])) : b.high - b.low);
 
   if (!isPineCode(code)) {
-    const plots = [], shapes = [], alertconds = [], ast = parseJsProg(code);
+    const plots = [], shapes = [], alertconds = [], ast = getCachedAst("js", code);
     const sBin = f => (a, b) => { const A = Array.isArray(a) ? a : null, B = Array.isArray(b) ? b : null, L = (A || B).length, out = new Array(L); for (let i = 0; i < L; i++) { const x = A ? A[i] : a, y = B ? B[i] : b; out[i] = N_(x) || N_(y) ? null : f(x, y); } return out; };
     const sMa = (a, n) => mSma(a, n), sEm = (a, n) => mEma(a, n), sRm = (a, n) => mRma(a, n), sSt = (a, n) => mStdev(a, n);
     const sWm = (a, n) => a.map((_, i) => { if (i < n - 1) return null; let s = 0, w = 0; for (let j = 0; j < n; j++) { const v = a[i - n + 1 + j]; if (N_(v)) return null; s += v * (j + 1); w += j + 1; } return s / w; });
@@ -935,7 +947,7 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   }
 
   // ---- Runtime Pine Script AST ----
-  const prog = parsePineProg(code);
+  const prog = getCachedAst("pine", code);
   let _i = 0, meta = { name: "Script", overlay: false, timeframe: "", hasTf: false };
   const inputs = [], tfInps = new Set(), inpMap = new Map(), plotsMap = new Map(), shapesMap = new Map(), acMap = new Map(), secCache = new Map();
   const rootCtx = { V: {}, S: new Map(), varInit: {}, key: "0" }, fnCtxs = new Map();
@@ -1296,6 +1308,37 @@ function evalCond(c, runMap, arr, idx) {
   return (a1 > b1 && a0 <= b0) || (a1 < b1 && a0 >= b0);
 }
 
+function runFastSpikeWorker(vals, arr) {
+  const L = arr.length, len = Math.max(1, Math.trunc((vals && "Longitud ATR para Spike" in vals ? +vals["Longitud ATR para Spike"] : 14) || 14));
+  const mult = vals && "Sensibilidad (Mult. ATR)" in vals ? +vals["Sensibilidad (Mult. ATR)"] : 2.5;
+  const bf = vals && "Filtro Cuerpo Mínimo (ATR mult.)" in vals ? +vals["Filtro Cuerpo Mínimo (ATR mult.)"] : 0.3;
+  const up = new Array(L).fill(false), dn = new Array(L).fill(false), any = new Array(L).fill(false);
+  let rma = null, cnt = 0;
+  for (let i = 0; i < L; i++) {
+    const b = arr[i], pc = i ? arr[i - 1].close : b.close;
+    const tr = i ? Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc)) : (b.high - b.low);
+    cnt++; rma = rma == null ? tr : (rma * (len - 1) + tr) / len;
+    if (cnt >= len) {
+      const rng = b.high - b.low, body = Math.abs(b.close - b.open);
+      if (rng > rma * mult && body > rma * bf) {
+        if (b.close > b.open) { up[i] = true; any[i] = true; }
+        else if (b.close < b.open) { dn[i] = true; any[i] = true; }
+      }
+    }
+  }
+  return {
+    plots: [],
+    shapes: [
+      { cond: up, title: "Spike ARRIBA", text: "", offset: 0 },
+      { cond: dn, title: "Spike ABAJO", text: "", offset: 0 }
+    ],
+    alertconds: [
+      { cond: up, title: "Spike ARRIBA", message: "El precio hizo un spike ARRIBA" },
+      { cond: dn, title: "Spike ABAJO", message: "El precio hizo un spike ABAJO" },
+      { cond: any, title: "CUALQUIER Spike (Arriba/Abajo)", message: "El precio hizo un spike Arriba o Abajo" }
+    ]
+  };
+}
 const BUILTIN_CODES = {
   sma: `const n = input("Periodos", 20), tf = input("Temporalidad", "Gráfico"), suf = tf && tf !== "Gráfico" ? " (" + tfLabel(tf) + ")" : ""; plot(mtfMa("sma", close, n, tf), {title:"SMA "+n+suf})`,
   ema: `const n = input("Periodos", 50), tf = input("Temporalidad", "Gráfico"), suf = tf && tf !== "Gráfico" ? " (" + tfLabel(tf) + ")" : ""; plot(mtfMa("ema", close, n, tf), {title:"EMA "+n+suf})`,
@@ -1306,6 +1349,7 @@ const BUILTIN_CODES = {
   macd: `const m=sub(ema(close,input("Rápida",12)),ema(close,input("Lenta",26))),sig=ema(m,input("Señal",9));plot(sub(m,sig),{title:"Histograma"});plot(m,{title:"MACD"});plot(sig,{title:"Señal"})`,
   stoch: `const n=input("Periodos %K",14),s=input("Suavizado %D",3),hh=highest(high,n),ll=lowest(low,n),k=close.map((c,i)=>hh[i]==null?null:100*(c-ll[i])/((hh[i]-ll[i])||1));plot(k,{title:"%K"});plot(sma(k,s),{title:"%D"})`,
   atr: `plot(atr(input("Periodos", 14)), {title:"ATR"})`,
+  spike: `const len=input(\"Longitud ATR para Spike\",14),mult=input(\"Sensibilidad (Mult. ATR)\",2.5),bf=input(\"Filtro Cuerpo Mínimo (ATR mult.)\",0.3),a=atr(len),sp=close.map((c,i)=>a[i]!=null&&(high[i]-low[i])>a[i]*mult&&Math.abs(c-open[i])>a[i]*bf),up=close.map((c,i)=>sp[i]&&c>open[i]),dn=close.map((c,i)=>sp[i]&&c<open[i]),any=up.map((u,i)=>u||dn[i]);plotshape(up,{title:\"Spike ARRIBA\"});plotshape(dn,{title:\"Spike ABAJO\"});alertcondition(up,\"Spike ARRIBA\",\"El precio hizo un spike ARRIBA\");alertcondition(dn,\"Spike ABAJO\",\"El precio hizo un spike ABAJO\");alertcondition(any,\"CUALQUIER Spike (Arriba/Abajo)\",\"El precio hizo un spike Arriba o Abajo\")`,
   vol: `const sm=input("Mostrar media móvil",true),ml=input("Periodos media",20),ie=input("Usar EMA (no=SMA)",false);plot(volume,{title:"Volumen"});if(sm)plot(ie?ema(volume,ml):sma(volume,ml),{title:"Media Vol"})`
 };
 
@@ -1480,7 +1524,7 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       if (sub >= 40) break;
       sub++;
       let arr = [];
-      try { arr = await fetchBarsWorker(g.sym, g.tf); } catch (e) { diag.errors.push(g.sym + " (" + g.tf + "): " + e.message); }
+      try { arr = await fetchBarsWorker(g.sym, g.tf, 100); } catch (e) { diag.errors.push(g.sym + " (" + g.tf + "): " + e.message); }
       if (!arr.length) continue;
       diag.prices[g.sym + "@" + g.tf] = arr[arr.length - 1].close;
       const mtfMap = {};
@@ -1492,7 +1536,7 @@ async function runAlertsCheck(env, onlyKvKey = null) {
         if (!TF_SEC[reqTf] || (reqSym === g.sym && reqTf === g.tf)) { mtfMap[mk] = arr; return; }
         if (sub >= 40) { mtfMap[mk] = []; return; }
         sub++;
-        try { mtfMap[mk] = await fetchBarsWorker(reqSym, reqTf); }
+        try { mtfMap[mk] = await fetchBarsWorker(reqSym, reqTf, 100); }
         catch (e) { mtfMap[mk] = []; diag.errors.push(reqSym + " (" + reqTf + "): " + e.message); }
       };
       for (const a of g.list) {
@@ -1523,6 +1567,10 @@ async function runAlertsCheck(env, onlyKvKey = null) {
             if (!scCode) { err = "Falta script " + r.sid; continue; }
             const allowAutoTf = r.sid !== "vpvr" && r.sid !== "vpfr";
             try {
+              if (r.sid === "spike" && (!r.vals || !r.vals["Temporalidad"] || r.vals["Temporalidad"] === "Gráfico")) {
+                runMap.set(r.key, runFastSpikeWorker(r.vals, arr));
+                continue;
+              }
               const needMtf = new Set();
               let res = runScriptWorker(scCode, r.vals, arr, { sym: g.sym, tf: g.tf, mtfMap, allowAutoTf, _needMtf: needMtf });
               const missing = [...needMtf].filter(mk => !(mk in mtfMap));
