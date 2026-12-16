@@ -1,4 +1,4 @@
-const WORKER_VER = 5;
+const WORKER_VER = 7;
 const YH_SYM = { "XAU/USD": "GC=F", "XAG/USD": "SI=F" };
 const toYahooSym = (s) => YH_SYM[s] || (/^[A-Z0-9]+\/[A-Z0-9]+$/i.test(s) ? s.replace("/", "") + "=X" : s);
 const EX_PREF = [["bf","BF:"],["byp","BYBITP:"],["by","BYBIT:"],["okxp","OKXP:"],["okx","OKX:"],["hl","HL:"],["bgp","BITGETP:"],["bg","BITGET:"],["der","DERIBIT:"]];
@@ -1407,7 +1407,7 @@ async function ensureSyncIndexed(env, kvKey) {
   }
 }
 
-const DEL_TTL_W = 30 * 86400000;
+const DEL_TTL_W = 365 * 86400000;
 function pruneDelW(m, now = Date.now()) {
   const o = {}, cut = now - DEL_TTL_W;
   if (m && typeof m === "object") for (const [k, v] of Object.entries(m)) { const ts = +v || 0; if (ts > cut) o[k] = ts; }
@@ -1418,19 +1418,31 @@ function mergeDelW(a, b, now = Date.now()) {
   for (const [k, v] of Object.entries(pB)) o[k] = Math.max(o[k] || 0, v);
   return o;
 }
+const SEC_FIELDS_W = { drawings: ["drawings", "fibTpl", "gannTpl"], favs: ["favs"], inds: ["inds", "scripts", "indTpls", "activeIndTpl"], prefs: ["pushCfg", "tz"] };
+function mergeSecW(cur, inc, curAt, incAt) {
+  const out = { ...(incAt >= curAt ? inc : cur) }, sec = {};
+  const sOf = (d, s, at) => +(d && d.sec && d.sec[s]) || at;
+  for (const [s, fields] of Object.entries(SEC_FIELDS_W)) {
+    const cs = sOf(cur, s, curAt), is = sOf(inc, s, incAt), pick = is >= cs ? inc : cur;
+    for (const f of fields) { if (f in pick) out[f] = pick[f]; else delete out[f]; }
+    sec[s] = Math.max(cs, is);
+  }
+  out.sec = sec;
+  return out;
+}
 function sameJsonW(a, b) { try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; } }
 function mergeAlertArrW(baseArr, incArr, delMap, baseFb, incFb) {
   const map = new Map();
   for (const it of (Array.isArray(baseArr) ? baseArr : [])) {
     if (!it || !it.id) continue;
     const ts = +it.updatedAt || +baseFb || 0, d = delMap[it.id] || 0;
-    if (d && d >= ts) continue;
+    if (d) continue;
     map.set(it.id, { it, ts });
   }
   for (const it of (Array.isArray(incArr) ? incArr : [])) {
     if (!it || !it.id) continue;
     const ts = +it.updatedAt || +incFb || 0, d = delMap[it.id] || 0;
-    if (d && d >= ts) continue;
+    if (d) continue;
     const prev = map.get(it.id);
     if (!prev) { map.set(it.id, { it, ts }); continue; }
     if (sameJsonW(prev.it, it)) continue;
@@ -1465,7 +1477,8 @@ async function runAlertsCheck(env, onlyKvKey = null) {
     const cfg = data.pushCfg || {};
     if (!cfg.tgToken || !cfg.tgChat) { diag.errors.push("Sin Telegram configurado en SYNC_KV"); continue; }
 
-    const pAlerts = Array.isArray(data.alerts) ? data.alerts : [], iAlerts = Array.isArray(data.indAlerts) ? data.indAlerts : [];
+    const delNow = (data.deletedAlerts && typeof data.deletedAlerts === "object") ? data.deletedAlerts : {};
+    const pAlerts = (Array.isArray(data.alerts) ? data.alerts : []).filter(a => a && !(a.id && delNow[a.id])), iAlerts = (Array.isArray(data.indAlerts) ? data.indAlerts : []).filter(a => a && !(a.id && delNow[a.id]));
     const activeP = pAlerts.filter(a => a && a.on), activeI = iAlerts.filter(a => a && a.on);
     diag.priceAlerts += activeP.length; diag.indAlerts += activeI.length;
     if (!activeP.length && !activeI.length) continue;
@@ -1507,7 +1520,7 @@ async function runAlertsCheck(env, onlyKvKey = null) {
     }
     const delMap = {};
     if (data.deletedAlerts && typeof data.deletedAlerts === "object") {
-      for (const [k, v] of Object.entries(data.deletedAlerts)) if ((+v || 0) > nowTs - 30 * 86400000) delMap[k] = +v;
+      for (const [k, v] of Object.entries(data.deletedAlerts)) if ((+v || 0) > nowTs - 365 * 86400000) delMap[k] = +v;
     }
     for (const a of pAlerts) if (a && a.dead && a.id) delMap[a.id] = nowTs;
     data.deletedAlerts = delMap;
@@ -1640,9 +1653,15 @@ async function runAlertsCheck(env, onlyKvKey = null) {
   return diag;
 }
 
+function getSyncSecret(request) {
+  const u8 = request.headers.get("X-Sync-Key-U8");
+  if (u8) { try { return decodeURIComponent(u8).trim(); } catch {} }
+  return (request.headers.get("X-Sync-Key") || "").trim();
+}
+
 export default {
   async fetch(request, env) {
-    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Sync-Key", "Access-Control-Expose-Headers": "X-Worker-Version", "X-Worker-Version": String(WORKER_VER) };
+    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Sync-Key, X-Sync-Key-U8", "Access-Control-Expose-Headers": "X-Worker-Version", "X-Worker-Version": String(WORKER_VER) };
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     try {
     const u = new URL(request.url);
@@ -1650,7 +1669,7 @@ export default {
     if (u.pathname === "/version") return Response.json({ ok: true, version: WORKER_VER }, { headers: { ...cors, "Cache-Control": "no-store" } });
 
     if (u.pathname === "/push-test") {
-      const secret = (request.headers.get("X-Sync-Key") || "").trim();
+      const secret = getSyncSecret(request);
       if (secret.length < 4) return Response.json({ ok: false, error: "Falta clave de sincronización" }, { status: 401, headers: cors });
       try {
         const body = await request.json();
@@ -1664,13 +1683,13 @@ export default {
       } catch (e) { return Response.json({ ok: false, error: e.message }, { status: 400, headers: cors }); }
     }
     if (u.pathname === "/cron-test") {
-      const secret = (request.headers.get("X-Sync-Key") || "").trim();
+      const secret = getSyncSecret(request);
       if (secret.length < 4) return Response.json({ ok: false, error: "Falta clave de sincronización" }, { status: 401, headers: cors });
       return Response.json({ ok: true, ...(await runAlertsCheck(env, await kvKeyOf(secret))) }, { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (u.pathname === "/sync") {
       if (!env.SYNC_KV) return Response.json({ ok: false, error: "Falta vincular SYNC_KV en Bindings del Worker" }, { status: 501, headers: cors });
-      const secret = (request.headers.get("X-Sync-Key") || "").trim();
+      const secret = getSyncSecret(request);
       if (secret.length < 4) return Response.json({ ok: false, error: "Clave demasiado corta (mín. 4 caracteres)" }, { status: 401, headers: cors });
       const kvKey = await kvKeyOf(secret);
       if (request.method === "GET") return new Response((await env.SYNC_KV.get(kvKey)) || JSON.stringify({ empty: true }), { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
@@ -1682,6 +1701,9 @@ export default {
         let cur = null;
         try { const rawCur = await env.SYNC_KV.get(kvKey); if (rawCur) cur = JSON.parse(rawCur); } catch {}
         const nowTs = Date.now();
+        if (inc.alertsOnly && (!cur || typeof cur !== "object")) {
+          return Response.json({ ok: false, needFull: true, error: "Se requiere sincronización completa inicial" }, { status: 409, headers: cors });
+        }
         let out;
         if (cur && typeof cur === "object") {
           const curAt = +cur.syncAt || 0, incAt = +inc.syncAt || 0;
@@ -1690,8 +1712,9 @@ export default {
           const mAlerts = mergeAlertArrW(cur.alerts, inc.alerts, delMap, curAt, incAt);
           const mInds = mergeAlertArrW(cur.indAlerts, inc.indAlerts, delMap, curAt, incAt);
           const mLog = mergeLogW(cur.alertLog, inc.alertLog, clearedAt);
+          const baseSec = inc.alertsOnly ? cur : mergeSecW(cur, inc, curAt, incAt);
           out = {
-            ...(incAt >= curAt ? inc : cur),
+            ...baseSec,
             syncAt: Math.max(incAt, curAt + 1, nowTs),
             alerts: mAlerts,
             indAlerts: mInds,
@@ -1712,6 +1735,7 @@ export default {
         return Response.json({
           ok: true,
           syncAt: out.syncAt,
+          sec: out.sec || {},
           alerts: out.alerts || [],
           indAlerts: out.indAlerts || [],
           alertLog: out.alertLog || [],
@@ -1726,7 +1750,7 @@ export default {
       if (!target && (request.headers.get("Accept") || "").includes("text/html")) {
         const me = u.origin, app = (env.APP_URL || "").trim(), link = app ? app + (app.includes("#") ? "&" : "#") + "cf=" + encodeURIComponent(btoa(JSON.stringify({ p: me }))) : "";
         const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-        return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Worker activo</title><body style="font-family:system-ui;background:#10131a;color:#d7dce5;max-width:560px;margin:12vh auto;padding:0 16px;line-height:1.5"><h2>✓ Tu Worker está activo (v${WORKER_VER})</h2><p>Esta es tu URL:</p><p><code style="background:#1a202b;padding:6px 8px;border-radius:6px;word-break:break-all">${esc(me)}</code></p>${link ? `<p><a href="${esc(link)}" style="display:inline-block;background:#2fbf8f;color:#10131a;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600">Conectar con la app</a></p>` : `<p>Pega esa URL en <b>Ajustes → Proxy</b> de la app.</p>`}`, { headers: { "Content-Type": "text/html; charset=utf-8", ...cors } });
+        return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Worker activo</title><body style="font-family:system-ui;background:#10131a;color:#d7dce5;max-width:560px;margin:12vh auto;padding:0 16px;line-height:1.5"><h2>✓ Tu Worker está activo (v${WORKER_VER})</h2><p>Esta es tu URL:</p><p><code style="background:#1a202b;padding:6px 8px;border-radius:6px;word-break:break-all">${esc(me)}</code></p>${link ? `<p><a href="${esc(link)}" style="display:inline-block;background:#2fbf8f;color:#10131a;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600">Conectar con la app</a></p><p style="font-size:13px;color:#7f8a9e">Este botón solo configura el Worker en este navegador (útil en tu primer dispositivo). Para sincronizar alertas entre PC y móvil con la misma clave, abre <b>Ajustes → 🔗 Enlace para otro dispositivo</b> desde el dispositivo donde ya tengas tus alertas.</p>` : `<p>Pega esa URL en <b>Ajustes → Proxy</b> de la app.</p>`}`, { headers: { "Content-Type": "text/html; charset=utf-8", ...cors } });
       }
       return new Response("Worker activo.", { status: 400, headers: { "Content-Type": "text/plain; charset=utf-8", ...cors } });
     }
