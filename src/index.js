@@ -1,4 +1,4 @@
-const WORKER_VER = 7;
+const WORKER_VER = 9;
 const YH_SYM = { "XAU/USD": "GC=F", "XAG/USD": "SI=F" };
 const toYahooSym = (s) => YH_SYM[s] || (/^[A-Z0-9]+\/[A-Z0-9]+$/i.test(s) ? s.replace("/", "") + "=X" : s);
 const EX_PREF = [["bf","BF:"],["byp","BYBITP:"],["by","BYBIT:"],["okxp","OKXP:"],["okx","OKX:"],["hl","HL:"],["bgp","BITGETP:"],["bg","BITGET:"],["der","DERIBIT:"]];
@@ -181,9 +181,12 @@ function getHtfBarsWorker(d, tfStr, isHa) {
   const step = tfToSecWorker(tfStr, 86400), u = String(tfStr || "").trim().toUpperCase();
   const keyOf = t => {
     const dt = new Date(t * 1000);
-    if (u === "W" || u === "1W") return Math.floor((t - ((dt.getUTCDay() + 6) % 7) * 86400) / 604800);
-    if (u === "M" || u === "1M") return dt.getUTCFullYear() * 12 + dt.getUTCMonth();
-    if (u === "Y" || u === "12M") return dt.getUTCFullYear();
+    const raw = String(tfStr || "").trim();
+    if (raw === "1m") return Math.floor(t / 60);
+    if (u === "W" || u === "1W" || u === "1SEM") return Math.floor((t - ((dt.getUTCDay() + 6) % 7) * 86400) / 604800);
+    if (u === "M" || u === "1M" || u === "1MES") return dt.getUTCFullYear() * 12 + dt.getUTCMonth();
+    if (u === "3M" || u === "3MES") return dt.getUTCFullYear() * 4 + Math.floor(dt.getUTCMonth() / 3);
+    if (u === "Y" || u === "12M" || u === "1AÑO") return dt.getUTCFullYear();
     return Math.floor(t / step);
   };
   const out = []; let curKey = null, cur = null;
@@ -320,14 +323,15 @@ async function fetchSpotPricesBatch(syms, ltp, diag) {
   for (const s of syms) {
     if (ltp[s] != null) continue;
     try {
+      const qS = encodeURIComponent(s);
       const j = await fetchJsonTry([
-        `https://data-api.binance.vision/api/v3/ticker/price?symbol=${s}`,
-        `https://api.binance.com/api/v3/ticker/price?symbol=${s}`
+        `https://data-api.binance.vision/api/v3/ticker/price?symbol=${qS}`,
+        `https://api.binance.com/api/v3/ticker/price?symbol=${qS}`
       ], { headers: UA });
       if (j?.price != null && !Number.isNaN(+j.price)) { ltp[s] = +j.price; diag.prices[s] = +j.price; continue; }
     } catch (e) { addErr(s, "bn", e); }
     try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/tickers?category=spot&symbol=${s}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/tickers?category=spot&symbol=${encodeURIComponent(s)}`], { headers: UA });
       const lp = j?.result?.list?.[0]?.lastPrice;
       if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; continue; }
     } catch (e) { addErr(s, "by", e); }
@@ -337,16 +341,16 @@ async function fetchSpotPricesBatch(syms, ltp, diag) {
       if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; continue; }
     } catch (e) { addErr(s, "okx", e); }
     try {
-      const j = await fetchJsonTry([`https://api.bitget.com/api/v2/spot/market/tickers?symbol=${s}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.bitget.com/api/v2/spot/market/tickers?symbol=${encodeURIComponent(s)}`], { headers: UA });
       const lp = j?.data?.[0]?.lastPr;
       if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; continue; }
     } catch (e) { addErr(s, "bg", e); }
     try {
-      const j = await fetchJsonTry([`https://api.mexc.com/api/v3/ticker/price?symbol=${s}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.mexc.com/api/v3/ticker/price?symbol=${encodeURIComponent(s)}`], { headers: UA });
       if (j?.price != null && !Number.isNaN(+j.price)) { ltp[s] = +j.price; diag.prices[s] = +j.price; continue; }
     } catch (e) { addErr(s, "mx", e); }
     try {
-      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=${toDashPair(s)}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=${encodeURIComponent(toDashPair(s))}`], { headers: UA });
       if (j?.data?.price != null && !Number.isNaN(+j.data.price)) { ltp[s] = +j.data.price; diag.prices[s] = +j.data.price; continue; }
     } catch (e) { addErr(s, "kc", e); }
     try {
@@ -370,13 +374,14 @@ async function fetchSinglePrice(s, src) {
     return px != null ? +px : null;
   }
   if (p.ex === "bf") {
-    try { const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/ticker/price?symbol=${p.pair}`], { headers: UA }); if (j?.price != null) return +j.price; } catch {}
+    const qP = encodeURIComponent(p.pair);
+    try { const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/ticker/price?symbol=${qP}`], { headers: UA }); if (j?.price != null) return +j.price; } catch {}
     try { const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, true))}`], { headers: UA }); if (j?.data?.[0]?.last != null) return +j.data[0].last; } catch {}
-    const j = await fetchJsonTry([`https://api.bitget.com/api/v2/mix/market/ticker?symbol=${p.pair}&productType=USDT-FUTURES`], { headers: UA });
+    const j = await fetchJsonTry([`https://api.bitget.com/api/v2/mix/market/ticker?symbol=${qP}&productType=USDT-FUTURES`], { headers: UA });
     return j?.data?.[0]?.lastPr != null ? +j.data[0].lastPr : null;
   }
   if (p.ex === "by" || p.ex === "byp") {
-    try { const j = await fetchJsonTry([`https://api.bybit.com/v5/market/tickers?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${p.pair}`], { headers: UA }); if (j?.result?.list?.[0]?.lastPrice != null) return +j.result.list[0].lastPrice; } catch {}
+    try { const j = await fetchJsonTry([`https://api.bybit.com/v5/market/tickers?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${encodeURIComponent(p.pair)}`], { headers: UA }); if (j?.result?.list?.[0]?.lastPrice != null) return +j.result.list[0].lastPrice; } catch {}
     const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, p.ex === "byp"))}`], { headers: UA });
     return j?.data?.[0]?.last != null ? +j.data[0].last : null;
   }
@@ -385,7 +390,8 @@ async function fetchSinglePrice(s, src) {
     return j?.data?.[0]?.last != null ? +j.data[0].last : null;
   }
   if (p.ex === "bg" || p.ex === "bgp") {
-    const u = p.ex === "bgp" ? `https://api.bitget.com/api/v2/mix/market/ticker?symbol=${p.pair}&productType=USDT-FUTURES` : `https://api.bitget.com/api/v2/spot/market/tickers?symbol=${p.pair}`;
+    const qP = encodeURIComponent(p.pair);
+    const u = p.ex === "bgp" ? `https://api.bitget.com/api/v2/mix/market/ticker?symbol=${qP}&productType=USDT-FUTURES` : `https://api.bitget.com/api/v2/spot/market/tickers?symbol=${qP}`;
     const j = await fetchJsonTry([u], { headers: UA });
     return j?.data?.[0]?.lastPr != null ? +j.data[0].lastPr : null;
   }
@@ -404,7 +410,7 @@ async function fetchOkxBars(pair, perp, tfKey, lim) {
 }
 async function fetchBitgetBars(pair, perp, tfKey, lim) {
   const base = perp ? "https://api.bitget.com/api/v2/mix/market" : "https://api.bitget.com/api/v2/spot/market";
-  const j = await fetchJsonTry([`${base}/candles?symbol=${pair}&granularity=${perp ? BG_M_IV[tfKey] : BG_S_IV[tfKey]}${perp ? "&productType=USDT-FUTURES" : ""}&limit=${lim}`], { headers: UA });
+  const j = await fetchJsonTry([`${base}/candles?symbol=${encodeURIComponent(pair)}&granularity=${perp ? BG_M_IV[tfKey] : BG_S_IV[tfKey]}${perp ? "&productType=USDT-FUTURES" : ""}&limit=${lim}`], { headers: UA });
   if (j?.code !== "00000" || !Array.isArray(j.data)) throw new Error(j?.msg || "Bitget sin velas");
   return j.data.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
 }
@@ -414,7 +420,9 @@ async function fetchBarsWorker(sym, tfKey, lim = 100) {
   const rawLim = (tfKey === "3mes" || tfKey === "1año") ? Math.min(400, lim * (tfKey === "1año" ? 12 : 3)) : (p.ex === "der" && (tfKey === "1sem" || tfKey === "1mes")) ? Math.min(1000, lim * (tfKey === "1mes" ? 31 : 7)) : lim;
   let arr = [];
   if (p.ex === "t") {
-    const yf = YH_TF[tfKey] || YH_TF["1D"], ys = encodeURIComponent(toYahooSym(sym));
+    const base = YH_TF[tfKey] || YH_TF["1D"];
+    const wide = lim > 300 && { "1D": "5y", "1sem": "max", "1mes": "max" }[tfKey];
+    const yf = wide ? { ...base, range: wide } : base, ys = encodeURIComponent(toYahooSym(sym));
     const j = await fetchJsonTry([
       `https://query1.finance.yahoo.com/v8/finance/chart/${ys}?interval=${yf.iv}&range=${yf.range}&includePrePost=true`,
       `https://query2.finance.yahoo.com/v8/finance/chart/${ys}?interval=${yf.iv}&range=${yf.range}&includePrePost=true`
@@ -426,31 +434,32 @@ async function fetchBarsWorker(sym, tfKey, lim = 100) {
     return arr.slice(-lim);
   }
   if (p.ex === "b") {
+    const qP = encodeURIComponent(p.pair);
     try {
       const iv = BN_IV[tfKey] || "1d";
-      const j = await fetchJsonTry([`https://data-api.binance.vision/api/v3/klines?symbol=${p.pair}&interval=${iv}&limit=${rawLim}`, `https://api.binance.com/api/v3/klines?symbol=${p.pair}&interval=${iv}&limit=${rawLim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://data-api.binance.vision/api/v3/klines?symbol=${qP}&interval=${iv}&limit=${rawLim}`, `https://api.binance.com/api/v3/klines?symbol=${qP}&interval=${iv}&limit=${rawLim}`], { headers: UA });
       if (Array.isArray(j) && j.length) arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
     if (!arr.length) try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=spot&symbol=${p.pair}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=spot&symbol=${qP}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
       if (j?.retCode === 0 && Array.isArray(j.result?.list)) arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
     if (!arr.length) try { arr = await fetchOkxBars(p.pair, false, tfKey, rawLim); } catch {}
     if (!arr.length) try { arr = await fetchBitgetBars(p.pair, false, tfKey, rawLim); } catch {}
     if (!arr.length) {
-      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/candles?type=${KC_IV[tfKey] || "1day"}&symbol=${toDashPair(p.pair)}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/candles?type=${KC_IV[tfKey] || "1day"}&symbol=${encodeURIComponent(toDashPair(p.pair))}`], { headers: UA });
       if (j?.code === "200000" && Array.isArray(j.data)) arr = j.data.slice(0, rawLim).map(k => ({ time: +k[0], open: +k[1], close: +k[2], high: +k[3], low: +k[4], volume: +k[5] }));
     }
   } else if (p.ex === "bf") {
     try {
-      const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/klines?symbol=${p.pair}&interval=${BN_IV[tfKey] || "1d"}&limit=${rawLim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(p.pair)}&interval=${BN_IV[tfKey] || "1d"}&limit=${rawLim}`], { headers: UA });
       if (Array.isArray(j) && j.length) arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
     if (!arr.length) try { arr = await fetchOkxBars(p.pair, true, tfKey, rawLim); } catch {}
     if (!arr.length) arr = await fetchBitgetBars(p.pair, true, tfKey, rawLim);
   } else if (p.ex === "by" || p.ex === "byp") {
     try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${p.pair}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
+      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${encodeURIComponent(p.pair)}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
       if (j?.retCode === 0 && Array.isArray(j.result?.list)) arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
     } catch {}
     if (!arr.length) arr = await fetchOkxBars(p.pair, p.ex === "byp", tfKey, rawLim);
@@ -545,10 +554,13 @@ function splitPineLines(code) {
   return out;
 }
 function tokCode(s, isPine = true) {
-  const tok = []; let i = 0;
+  const tok = []; let i = 0, nl = false;
+  tok.nlAt = new Set();
   while (i < s.length) {
     const c = s[i];
-    if (/\s/.test(c)) { i++; continue; }
+    if (/\s/.test(c)) { if (c === "\n") nl = true; i++; continue; }
+    if (nl && tok.length) tok.nlAt.add(tok.length);
+    nl = false;
     if (!isPine && c === "/" && s[i + 1] === "/") { while (i < s.length && s[i] !== "\n") i++; continue; }
     if (!isPine && c === "/" && s[i + 1] === "*") { i += 2; while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++; i += 2; continue; }
     if (c === '"' || c === "'") {
@@ -767,6 +779,12 @@ function parseJsProg(code) {
     while (pos < toks.length) {
       const k = peek();
       if (d === 0 && stopFn(k)) break;
+      // fin de línea sin ";": la expresión termina si la línea de arriba está completa
+      if (d === 0 && sub.length && toks.nlAt.has(pos)) {
+        const a = sub[sub.length - 1], endOk = a.t !== "op" || [")", "]", "}"].includes(a.v);
+        const startOk = k.t !== "op" || k.v === "{";
+        if (endOk && startOk && !(k.t === "id" && (k.v === "of" || k.v === "in"))) break;
+      }
       if (k.t === "op" && (k.v === "(" || k.v === "[" || k.v === "{")) d++;
       else if (k.t === "op" && (k.v === ")" || k.v === "]" || k.v === "}")) { if (d === 0) break; d--; }
       sub.push(next());
@@ -788,7 +806,7 @@ function parseJsProg(code) {
       do {
         const name = next()?.v; let rhs = { t: "lit", v: undefined };
         if (eat("op", "=")) rhs = readExprUntil(t => t.t === "op" && (t.v === ";" || t.v === ","));
-        list.push({ t: "assign", name, op: "=", rhs });
+        list.push({ t: "assign", name, op: "=", rhs, decl: true });
       } while (eat("op", ","));
       eat("op", ";");
       return list.length === 1 ? list[0] : { t: "block", body: list };
@@ -923,6 +941,7 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
       if (st.t === "expr") { evJ(st.e, sc); return null; }
       if (st.t === "assign") {
         const v = evJ(st.rhs, sc);
+        if (!st.decl) { let o = sc; while (o && !Object.prototype.hasOwnProperty.call(o, st.name)) o = Object.getPrototypeOf(o); if (o && o !== Object.prototype) sc = o; }
         if (st.op === "=") sc[st.name] = v; else if (st.op === "+=") sc[st.name] += v; else if (st.op === "-=") sc[st.name] -= v; else if (st.op === "*=") sc[st.name] *= v; else if (st.op === "/=") sc[st.name] /= v; else sc[st.name] %= v;
         return null;
       }
@@ -995,7 +1014,11 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   const ta_cci = defFn((nd, s, len = 20) => { const b = bufPush(nd, s), n = Math.max(1, Math.trunc(len)), m = smaAt(b, n, _i); if (m == null) return null; let md = 0; for (let j = _i - n + 1; j <= _i; j++) md += Math.abs(b[j] - m); md /= n; return md === 0 ? 0 : (b[_i] - m) / (0.015 * md); }, ["source","length"], null, true);
   const ta_vwap = defFn((nd, s = hlc3[_i], anc, sm) => { const st = getSt(nd, () => ({ pv: 0, v: 0, p2v: 0, day: null })), rst = anc !== undefined ? __tr(anc) : (Math.floor(tm[_i] / 86400) !== st.day); if (rst) { st.day = Math.floor(tm[_i] / 86400); st.pv = 0; st.v = 0; st.p2v = 0; } const x = __na(s) ? hlc3[_i] : s; st.pv += x * vol[_i]; st.p2v += x * x * vol[_i]; st.v += vol[_i]; const vw = st.v ? st.pv / st.v : null; if (sm !== undefined) { const sd = st.v && vw != null ? Math.sqrt(Math.max(0, st.p2v / st.v - vw * vw)) : 0; return [vw, vw != null ? vw + sm * sd : null, vw != null ? vw - sm * sd : null]; } return vw; }, ["source","anchor","stdev_mult"], null, true);
   const ta_sum = defFn((nd, s, len) => { const b = bufPush(nd, s), n = Math.max(1, Math.trunc(len)); if (_i < n - 1) return null; let sm = 0; for (let j = _i - n + 1; j <= _i; j++) { if (b[j] == null) return null; sm += b[j]; } return sm; }, ["source","length"], null, true);
-  const ta = { sma: ta_sma, ema: ta_ema, rma: ta_rma, wma: ta_wma, vwma: ta_vwma, hma: ta_hma, stdev: ta_stdev, variance: defFn((nd, s, l1) => { const v = ta_stdev(nd, s, l1); return v == null ? null : v * v; }, ["source","length"], null, true), highest: ta_hi, lowest: ta_lo, change: ta_chg, mom: ta_chg, roc: ta_roc, rsi: ta_rsi, atr: ta_atr, macd: ta_macd, bb: ta_bb, supertrend: ta_st, dmi: ta_dmi, stoch: ta_stoch, crossover: ta_xo, crossunder: ta_xu, cross: ta_x, rising: ta_ris, falling: ta_fal, valuewhen: ta_vw, barssince: ta_bs, pivothigh: ta_ph, pivotlow: ta_pl, cci: ta_cci, vwap: ta_vwap, cum: defFn((nd, s) => { const st = getSt(nd, () => ({ s: 0 })); if (!__na(s)) st.s += s; return st.s; }, ["source"], null, true), max: ta_hi, min: ta_lo };
+  const ta_dev = defFn((nd, s, len) => { const b = bufPush(nd, s), n = Math.max(1, Math.trunc(len || 1)), m = smaAt(b, n, _i); if (m == null) return null; let sm = 0; for (let j = _i - n + 1; j <= _i; j++) sm += Math.abs(b[j] - m); return sm / n; }, ["source","length"], null, true);
+  const ta_bbw = defFn((nd, s, len = 20, mult = 2) => { const [m, u, lw] = ta_bb(nd, s, len, mult); return m ? (u - lw) / m : null; }, ["series","length","mult"], null, true);
+  const ta_hb = defFn((nd, s, len) => { if (len === undefined) { len = s; s = h[_i]; } const b = bufPush(nd, s), n = Math.max(1, Math.trunc(len || 1)); if (_i < n - 1) return null; let mx = -Infinity, bi = 0; for (let j = 0; j < n; j++) { const v = b[_i - j]; if (v == null) return null; if (v > mx) { mx = v; bi = -j; } } return bi; }, ["source","length"], null, true);
+  const ta_lb = defFn((nd, s, len) => { if (len === undefined) { len = s; s = l[_i]; } const b = bufPush(nd, s), n = Math.max(1, Math.trunc(len || 1)); if (_i < n - 1) return null; let mn = Infinity, bi = 0; for (let j = 0; j < n; j++) { const v = b[_i - j]; if (v == null) return null; if (v < mn) { mn = v; bi = -j; } } return bi; }, ["source","length"], null, true);
+  const ta = { sma: ta_sma, ema: ta_ema, rma: ta_rma, wma: ta_wma, vwma: ta_vwma, hma: ta_hma, stdev: ta_stdev, variance: defFn((nd, s, l1) => { const v = ta_stdev(nd, s, l1); return v == null ? null : v * v; }, ["source","length"], null, true), dev: ta_dev, highest: ta_hi, lowest: ta_lo, highestbars: ta_hb, lowestbars: ta_lb, change: ta_chg, mom: ta_chg, roc: ta_roc, rsi: ta_rsi, atr: ta_atr, macd: ta_macd, bb: ta_bb, bbw: ta_bbw, supertrend: ta_st, dmi: ta_dmi, stoch: ta_stoch, crossover: ta_xo, crossunder: ta_xu, cross: ta_x, rising: ta_ris, falling: ta_fal, valuewhen: ta_vw, barssince: ta_bs, barsince: ta_bs, pivothigh: ta_ph, pivotlow: ta_pl, cci: ta_cci, vwap: ta_vwap, cum: defFn((nd, s) => { const st = getSt(nd, () => ({ s: 0 })); if (!__na(s)) st.s += s; return st.s; }, ["source"], null, true), max: ta_hi, min: ta_lo };
   Object.defineProperty(ta, "tr", { get: () => tr[_i] });
   const mw = fn => (...a) => a.some(__na) ? null : fn(...a);
   const math = { pi: Math.PI, e: Math.E, abs: mw(Math.abs), acos: mw(Math.acos), asin: mw(Math.asin), atan: mw(Math.atan), ceil: mw(Math.ceil), cos: mw(Math.cos), exp: mw(Math.exp), floor: mw(Math.floor), log: mw(Math.log), log10: mw(Math.log10), pow: mw(Math.pow), sin: mw(Math.sin), tan: mw(Math.tan), sign: mw(Math.sign), sqrt: x => __na(x) ? null : (x < 0 ? null : Math.sqrt(x)), round: (x, p) => __na(x) ? null : (p ? Number(x.toFixed(p)) : Math.round(x)), max: (...a) => { const v = a.filter(x => !__na(x)); return v.length === a.length && v.length ? Math.max(...v) : null; }, min: (...a) => { const v = a.filter(x => !__na(x)); return v.length === a.length && v.length ? Math.min(...v) : null; }, avg: (...a) => a.some(__na) ? null : a.reduce((s, x) => s + x, 0) / a.length, sum: ta_sum };
@@ -1120,6 +1143,7 @@ const __ax = (a, k) => k < 0 ? a.length + k : k;
     barstate: { get isfirst() { return _i === 0; }, get islast() { return _i === _len - 1; }, isconfirmed: true, ishistory: true, isrealtime: false },
     syminfo: { ticker: sym, tickerid: sym }, ticker, timeframe: timeframeObj,
     tickerid: sym, heikinashi: ticker.heikinashi, security: requestObj.security,
+    period: tfP, interval: timeframeObj.multiplier, isintraday: timeframeObj.isintraday, isdaily: timeframeObj.isdaily, isweekly: timeframeObj.isweekly, ismonthly: timeframeObj.ismonthly, isdwm: timeframeObj.isdwm,
     request: requestObj,
     line: stub, label: stub, box: stub, table: stub, array: arrayNS, str: { tostring: (x) => __na(x) ? "NaN" : String(x), tonumber: Number },
     nz: (x, r = 0) => __na(x) ? r : x, iff: (c0, a, b) => __tr(c0) ? a : b, fixnan: defFn((nd, s) => { const st = getSt(nd, () => ({ v: null })); if (!__na(s)) st.v = s; return st.v; }, ["source"], null, true),
@@ -1292,7 +1316,9 @@ function refVal(ref, runMap, arr, i) {
     if ((!sh || (ref.sigTitle && (sh.text || sh.title) !== ref.sigTitle)) && ref.sigTitle) sh = (r.shapes || []).find(x => (x.text || x.title) === ref.sigTitle) || sh;
     if (!sh) return false;
     const si = i - (sh.offset ? Math.trunc(sh.offset) : 0);
-    return si >= 0 && si < sh.cond.length ? sh.cond[si] === true : false;
+    if (si < 0 || si >= sh.cond.length) return false;
+    const sv = sh.cond[si];
+    return sv !== false && sv != null && sv !== 0 && !(typeof sv === "number" && Number.isNaN(sv));
   }
   return null;
 }
@@ -1306,6 +1332,27 @@ function evalCond(c, runMap, arr, idx) {
   if (N_(a0) || N_(b0)) return false;
   if (c.op === "xup") return a1 > b1 && a0 <= b0; if (c.op === "xdn") return a1 < b1 && a0 >= b0;
   return (a1 > b1 && a0 <= b0) || (a1 < b1 && a0 >= b0);
+}
+function evalAlertMatchW(a, runMap, arr, idx) {
+  const conds = a && Array.isArray(a.conds) ? a.conds : [];
+  if (!conds.length) return false;
+  const cur = conds.map(c => evalCond(c, runMap, arr, idx));
+  if (a.logic === "OR") return cur.some(Boolean);
+  const win = Math.max(1, Math.min(30, Math.trunc(+a.withinBars) || 1));
+  if (win <= 1 || conds.length < 2) return cur.every(Boolean);
+  if (cur.every(Boolean)) return true;
+  if (!cur.some(Boolean)) return false;
+  const winAt = at => {
+    if (at < 0) return false;
+    const from = Math.max(0, at - win + 1);
+    return conds.every(c => {
+      for (let k = at; k >= from; k--) if (evalCond(c, runMap, arr, k)) return true;
+      return false;
+    });
+  };
+  if (!winAt(idx)) return false;
+  if (idx > 0 && winAt(idx - 1)) return false;
+  return true;
 }
 
 function runFastSpikeWorker(vals, arr) {
@@ -1339,6 +1386,161 @@ function runFastSpikeWorker(vals, arr) {
     ]
   };
 }
+// Canales de Soporte y Resistencia en JS nativo: mismo cálculo que el indicador de la app (id "sr")
+function runSrWorker(vals, arr, SR_RECENT = 60) {
+  const num = (k, d) => (vals && k in vals && Number.isFinite(+vals[k]) ? +vals[k] : d);
+  const prd = Math.trunc(num("Periodo del Pivote", 10)), chW = num("Ancho máximo del canal %", 5);
+  const minStr = num("Fuerza mínima", 1), maxSr = Math.trunc(num("Número máximo de S/R", 6)) - 1, back = Math.trunc(num("Periodo de revisión", 290));
+  const hl = !vals || !("Fuente" in vals) || vals["Fuente"] === "Máximo/Mínimo";
+  const L = arr.length, hi = arr.map(b => b.high), lo = arr.map(b => b.low), cl = arr.map(b => b.close);
+  const s1 = arr.map(b => hl ? b.high : Math.max(b.close, b.open)), s2 = arr.map(b => hl ? b.low : Math.min(b.close, b.open));
+  const pivot = (src, i, dir) => {
+    const p = i - prd; if (p < prd) return null;
+    const v = src[p];
+    for (let j = p - prd; j < p; j++) if ((src[j] - v) * dir >= 0) return null;
+    for (let j = p + 1; j <= i; j++) if ((src[j] - v) * dir > 0) return null;
+    return v;
+  };
+  let evAt = 0;
+  const pv = [], pl = [], sr = new Array(20).fill(0);
+  const zona = new Array(L).fill(0), resB = new Array(L).fill(false), supB = new Array(L).fill(false);
+  // las alertas solo miran las últimas velas: basta calcular los canales vigentes en ellas
+  const from = Math.max(0, L - SR_RECENT);
+  let dirty = false;
+  for (let i = 0; i < L; i++) {
+    const ph = pivot(s1, i, 1), pw = pivot(s2, i, -1);
+    if (ph || pw) {
+      pv.unshift(ph || pw); pl.unshift(i);
+      while (i - pl[pl.length - 1] > back) { pv.pop(); pl.pop(); }
+      dirty = true; evAt = i;
+    }
+    if (i >= from && dirty) {
+      dirty = false;
+      const i2 = evAt;
+      let width = null;
+      if (i2 >= 299) {
+        let mx = -Infinity, mn = Infinity;
+        for (let j = i2 - 299; j <= i2; j++) { if (hi[j] > mx) mx = hi[j]; if (lo[j] < mn) mn = lo[j]; }
+        width = (mx - mn) * chW / 100;
+      }
+      const n = pv.length, sup = pv.map(v => {
+        let a = v, b = v, str = 0;
+        if (width != null) for (const c of pv) if ((c <= b ? b - c : c - a) <= width) {
+          if (c <= b) a = Math.min(a, c); else b = Math.max(b, c);
+          str += 20;
+        }
+        return [str, b, a];
+      });
+      for (const z of sup) {
+        const [, h, l] = z;
+        for (let y = Math.max(0, i2 - back); y <= i2; y++) if ((hi[y] <= h && hi[y] >= l) || (lo[y] <= h && lo[y] >= l)) z[0]++;
+      }
+      sr.fill(0);
+      const stren = new Array(10).fill(0);
+      let k = 0;
+      for (let x = 0; x < n && k < 10; x++) {
+        let best = -1, at = -1;
+        for (let y = 0; y < n; y++) if (sup[y][0] > best && sup[y][0] >= minStr * 20) { best = sup[y][0]; at = y; }
+        if (at < 0) continue;
+        const [st, hh, ll] = sup[at];
+        sr[k * 2] = hh; sr[k * 2 + 1] = ll; stren[k] = st;
+        for (const z of sup) if ((z[1] <= hh && z[1] >= ll) || (z[2] <= hh && z[2] >= ll)) z[0] = -1;
+        k++;
+      }
+      for (let x = 0; x <= 8; x++) for (let y = x + 1; y <= 9; y++) if (stren[y] > stren[x]) {
+        stren[y] = stren[x];
+        [sr[x * 2], sr[y * 2]] = [sr[y * 2], sr[x * 2]];
+        [sr[x * 2 + 1], sr[y * 2 + 1]] = [sr[y * 2 + 1], sr[x * 2 + 1]];
+      }
+    }
+    if (i < from) continue;
+    const last = Math.min(9, maxSr), c = cl[i];
+    let inside = false;
+    for (let x = 0; x <= last; x++) if (c <= sr[x * 2] && c >= sr[x * 2 + 1]) inside = true;
+    zona[i] = inside ? 1 : 0;
+    if (!inside && i > 0) for (let x = 0; x <= last; x++) {
+      if (cl[i - 1] <= sr[x * 2] && c > sr[x * 2]) resB[i] = true;
+      if (cl[i - 1] >= sr[x * 2 + 1] && c < sr[x * 2 + 1]) supB[i] = true;
+    }
+  }
+  const none = () => new Array(L).fill(false);
+  zona.fill(null, 0, from);
+  return {
+    plots: [{ series: zona, title: "En Zona Gris", offset: 0 }],
+    shapes: [{ cond: none(), title: "", text: "H", offset: -prd }, { cond: none(), title: "", text: "L", offset: -prd }],
+    alertconds: [
+      { cond: resB, title: "Resistencia rota", message: "Resistencia rota" },
+      { cond: supB, title: "Soporte roto", message: "Soporte roto" }
+    ]
+  };
+}
+// deja solo las últimas n velas de un resultado calculado con más historial
+const tailRes = (r, n) => ({
+  plots: r.plots.map(p => ({ ...p, series: p.series.slice(-n) })),
+  shapes: r.shapes.map(x => ({ ...x, cond: x.cond.slice(-n) })),
+  alertconds: r.alertconds.map(x => ({ ...x, cond: x.cond.slice(-n) }))
+});
+// 400 velas bastan hasta un "Periodo de revisión" de 290; por encima hacen falta más
+const srBars = (vals) => (+vals?.["Periodo de revisión"] > 290 ? 700 : 400);
+// velas con resultado: cubre la ventana máxima de una alerta (30) y sobra
+
+// RSI y estocástico sin pasar por el intérprete: mismas fórmulas que BUILTIN_CODES, mucha menos CPU
+function runFastOscWorker(sid, vals, arr) {
+  const val = (k, d) => (vals && k in vals ? +vals[k] : d);
+  const plot = (series, title) => ({ series, title, offset: 0 });
+  const close = arr.map(b => b.close);
+  if (sid === "rsi") return { plots: [plot(mRsi(close, val("Periodos", 14)), "RSI")], shapes: [], alertconds: [] };
+  const n = val("Periodos %K", 14);
+  const k = arr.map((b, i) => {
+    if (i < n - 1) return null;
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - n + 1; j <= i; j++) { if (arr[j].high > hh) hh = arr[j].high; if (arr[j].low < ll) ll = arr[j].low; }
+    return 100 * (b.close - ll) / ((hh - ll) || 1);
+  });
+  return { plots: [plot(k, "%K"), plot(mSma(k, val("Suavizado %D", 3)), "%D")], shapes: [], alertconds: [] };
+}
+
+// Las medias largas (EMA, RMA) necesitan bastante más historial que su periodo para coincidir con la app
+const LONG_MAX = 1000;
+function barsFor(ref, scripts) {
+  if (!ref || ref.sid === "sr" || (ref.type !== "plot" && ref.type !== "signal")) return 300;
+  const nums = Object.values(ref.vals || {}).filter(v => typeof v === "number");
+  if (!BUILTIN_CODES[ref.sid]) {
+    // script propio: los periodos pueden estar escritos en el código
+    const code = scripts.get(ref.sid)?.code || "";
+    for (const m of code.matchAll(/(?<![#\w.])\d{2,4}(?![\w.])/g)) nums.push(+m[0]);
+  }
+  const p = Math.max(0, ...nums.filter(n => n <= LONG_MAX));
+  return Math.min(LONG_MAX, Math.max(300, p * 6));
+}
+
+// EMA y cruce de medias sin intérprete (solo en la temporalidad de la alerta)
+function runFastMaWorker(sid, vals, arr) {
+  const val = (k, d) => (vals && k in vals ? vals[k] : d);
+  const close = arr.map(b => b.close), plot = (series, title) => ({ series, title, offset: 0 });
+  if (sid === "ema") { const n = val("Periodos", 50); return { plots: [plot(mEma(close, n), "EMA " + n)], shapes: [], alertconds: [] }; }
+  const f = mEma(close, val("Rápida", 9)), s = mEma(close, val("Lenta", 21));
+  const shape = (cond, text) => ({ cond, title: "", text, offset: 0 });
+  return { plots: [plot(f, "Rápida"), plot(s, "Lenta")], shapes: [shape(mXover(f, s), "Compra"), shape(mXover(s, f), "Venta")], alertconds: [] };
+}
+
+// Cada pasada tiene su propio límite de CPU: las combinaciones pesadas (más de 300 velas) van en turnos aparte
+const HEAVY_PER_RUN = 2;
+const isHeavy = (g, scripts) => g.list.some(a => (a.conds || []).some(c => [c.left, c.right].some(r => r && (r.sid === "sr" || barsFor(r, scripts) > 300))));
+function groupsThisRun(groups, scripts, slot) {
+  if (slot == null) return groups; // prueba manual: se revisan todas
+  const light = [], heavy = [];
+  for (const g of groups) (isHeavy(g, scripts) ? heavy : light).push(g);
+  const turns = light.length ? [light] : [];
+  for (let i = 0; i < heavy.length; i += HEAVY_PER_RUN) turns.push(heavy.slice(i, i + HEAVY_PER_RUN));
+  return turns.length ? turns[slot % turns.length] : [];
+}
+// número de pasada según la hora programada (no necesita guardar nada)
+function cronSlot(event) {
+  const step = +(String(event?.cron || "").match(/^\*\/(\d+) /)?.[1] || 1);
+  return Math.floor((event?.scheduledTime || Date.now()) / 60000 / step);
+}
+
 const BUILTIN_CODES = {
   sma: `const n = input("Periodos", 20), tf = input("Temporalidad", "Gráfico"), suf = tf && tf !== "Gráfico" ? " (" + tfLabel(tf) + ")" : ""; plot(mtfMa("sma", close, n, tf), {title:"SMA "+n+suf})`,
   ema: `const n = input("Periodos", 50), tf = input("Temporalidad", "Gráfico"), suf = tf && tf !== "Gráfico" ? " (" + tfLabel(tf) + ")" : ""; plot(mtfMa("ema", close, n, tf), {title:"EMA "+n+suf})`,
@@ -1369,19 +1571,19 @@ async function getSyncIndex(env) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr)) {
         arr.forEach(k => _knownSyncKeys.add(k));
-        return arr.slice(0, 8);
+        return arr;
       }
     }
   } catch {}
   try {
-    const names = (await env.SYNC_KV.list({ prefix: "sync:" })).keys.slice(0, 8).map(k => k.name);
+    const names = (await env.SYNC_KV.list({ prefix: "sync:" })).keys.slice(0, 500).map(k => k.name);
     names.forEach(k => _knownSyncKeys.add(k));
     if (names.length) {
       try { await env.SYNC_KV.put(SYNC_INDEX_KEY, JSON.stringify(names)); } catch {}
     }
     return names;
   } catch {
-    return [..._knownSyncKeys].slice(0, 8);
+    return [..._knownSyncKeys];
   }
 }
 
@@ -1395,13 +1597,13 @@ async function ensureSyncIndexed(env, kvKey) {
       if (Array.isArray(arr)) names = arr;
     } else {
       try {
-        names = (await env.SYNC_KV.list({ prefix: "sync:" })).keys.slice(0, 32).map(k => k.name);
+        names = (await env.SYNC_KV.list({ prefix: "sync:" })).keys.slice(0, 500).map(k => k.name);
       } catch {}
     }
   } catch {}
   names.forEach(k => _knownSyncKeys.add(k));
   if (!_knownSyncKeys.has(kvKey)) {
-    const next = [kvKey, ...names.filter(k => k !== kvKey)].slice(0, 32);
+    const next = [kvKey, ...names.filter(k => k !== kvKey)].slice(0, 500);
     _knownSyncKeys.add(kvKey);
     try { await env.SYNC_KV.put(SYNC_INDEX_KEY, JSON.stringify(next)); } catch {}
   }
@@ -1418,7 +1620,7 @@ function mergeDelW(a, b, now = Date.now()) {
   for (const [k, v] of Object.entries(pB)) o[k] = Math.max(o[k] || 0, v);
   return o;
 }
-const SEC_FIELDS_W = { drawings: ["drawings", "fibTpl", "gannTpl"], favs: ["favs"], inds: ["inds", "scripts", "indTpls", "activeIndTpl"], prefs: ["pushCfg", "tz"] };
+const SEC_FIELDS_W = { drawings: ["drawings", "fibTpl", "gannTpl"], favs: ["favs"], inds: ["inds", "scripts", "indTpls", "activeIndTpl"], prefs: ["pushCfg", "tz", "candleStyle"] };
 function mergeSecW(cur, inc, curAt, incAt) {
   const out = { ...(incAt >= curAt ? inc : cur) }, sec = {};
   const sOf = (d, s, at) => +(d && d.sec && d.sec[s]) || at;
@@ -1466,10 +1668,55 @@ function mergeLogW(a, b, clearedAt) {
   return Array.from(seen.values()).sort((x, y) => y.t - x.t).slice(0, 50);
 }
 
-async function runAlertsCheck(env, onlyKvKey = null) {
+const CRON_BATCH = 8, PEND_MAX_TRIES = 30;
+
+// Con más de 8 claves se revisan 8 por pasada, sin escribir en KV para llevar el turno
+let _cronCursor = null;
+async function cronKeys(env) {
+  const all = await getSyncIndex(env);
+  if (all.length <= CRON_BATCH) return all;
+  const start = (_cronCursor ?? Math.floor(Math.random() * all.length)) % all.length;
+  _cronCursor = start + CRON_BATCH;
+  return Array.from({ length: CRON_BATCH }, (_, i) => all[(start + i) % all.length]);
+}
+
+async function savePend(env, name, list) {
+  try {
+    if (list.length) await env.SYNC_KV.put("pend:" + name, JSON.stringify(list.slice(-20)), { expirationTtl: 86400 });
+    else await env.SYNC_KV.delete("pend:" + name);
+  } catch {}
+}
+
+// Envía los avisos; los que fallan quedan guardados para la siguiente pasada
+async function sendNotifs(env, name, cfg, list, diag, sub) {
+  const left = [];
+  for (const n of list) {
+    if (sub >= 48) { left.push(n); continue; }
+    let dk = null;
+    if (n.dedupId) {
+      try {
+        dk = await hashKey("al_sent:", n.dedupId);
+        if (await env.SYNC_KV.get(dk)) continue;
+        await env.SYNC_KV.put(dk, "1", { expirationTtl: 300 });
+      } catch {}
+    }
+    sub++;
+    try { await sendPush(cfg, n.title, n.body); }
+    catch (e) {
+      diag.errors.push("Telegram: " + e.message);
+      if (dk) try { await env.SYNC_KV.delete(dk); } catch {}
+      const tries = (n.tries || 0) + 1;
+      if (tries < PEND_MAX_TRIES) left.push({ ...n, tries });
+    }
+  }
+  await savePend(env, name, left);
+}
+
+async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
   const diag = { keys: 0, priceAlerts: 0, indAlerts: 0, prices: {}, triggered: [], errors: [] };
   if (!env.SYNC_KV) { diag.errors.push("Falta SYNC_KV"); return diag; }
-  const keyNames = onlyKvKey ? [onlyKvKey] : await getSyncIndex(env);
+  const only = onlyKvKey || (env.SYNC_KEY ? await hashKey("sync:", "pm-sync:" + env.SYNC_KEY.trim()) : null);
+  const keyNames = only ? [only] : await cronKeys(env);
   for (const name of keyNames) {
     const raw = await env.SYNC_KV.get(name); if (!raw) continue;
     let data; try { data = JSON.parse(raw); } catch { continue; }
@@ -1481,7 +1728,12 @@ async function runAlertsCheck(env, onlyKvKey = null) {
     const pAlerts = (Array.isArray(data.alerts) ? data.alerts : []).filter(a => a && !(a.id && delNow[a.id])), iAlerts = (Array.isArray(data.indAlerts) ? data.indAlerts : []).filter(a => a && !(a.id && delNow[a.id]));
     const activeP = pAlerts.filter(a => a && a.on), activeI = iAlerts.filter(a => a && a.on);
     diag.priceAlerts += activeP.length; diag.indAlerts += activeI.length;
-    if (!activeP.length && !activeI.length) continue;
+    let pend = [];
+    try { pend = JSON.parse((await env.SYNC_KV.get("pend:" + name)) || "[]"); } catch {}
+    if (!activeP.length && !activeI.length) {
+      if (pend.length) await sendNotifs(env, name, cfg, pend, diag, 0);
+      continue;
+    }
 
     const log = Array.isArray(data.alertLog) ? data.alertLog : [], ltp = {}, notifs = [], nowTs = Date.now();
     let changed = false, sub = 0;
@@ -1511,7 +1763,7 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       if (hit && a.armed) {
         a.armed = false; a.hits = (a.hits || 0) + 1; a.updatedAt = nowTs;
         const cnt = a.maxHits > 0 ? ` (${a.hits}/${a.maxHits})` : "", title = `🔔 ${lbl(a.s)} ${a.cond === "ge" ? "≥" : "≤"} ${fmtP(a.price)}${cnt}`;
-        notifs.push({ title, body: `Precio actual: ${fmtP(p)}${a.note ? " · " + a.note : ""}`, dedupId: a.id ? `${cfg.tgChat}:${a.id}:${a.hits}` : null });
+        notifs.push({ alertId: a.id || null, title, body: `Precio actual: ${fmtP(p)}${a.note ? " · " + a.note : ""}`, dedupId: a.id ? `${cfg.tgChat}:${a.id}:${a.hits}` : null });
         diag.triggered.push(title);
         log.unshift({ s: a.s, price: a.price, cond: a.cond, hit: p, note: a.note || "", t: nowTs, hits: a.hits, maxHits: a.maxHits > 0 ? a.maxHits : null });
         if (a.maxHits > 0 && a.hits >= a.maxHits) a.on = false; else if (!a.rep) a.dead = true;
@@ -1533,12 +1785,17 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       if (!groups.has(k)) groups.set(k, { sym: a.sym, tf: a.tf, list: [] });
       groups.get(k).list.push(a);
     }
-    for (const g of groups.values()) {
+    for (const g of groupsThisRun([...groups.values()], scriptsById, slot)) {
       if (sub >= 40) break;
       sub++;
-      let arr = [];
-      try { arr = await fetchBarsWorker(g.sym, g.tf, 100); } catch (e) { diag.errors.push(g.sym + " (" + g.tf + "): " + e.message); }
+      let arr = [], longArr = [];
+      const needSr = g.list.some(a => (a.conds || []).some(c => [c.left, c.right].some(r => r && r.sid === "sr")));
+      const refs = g.list.flatMap(a => (a.conds || []).flatMap(c => [c.left, c.right]));
+      const need = Math.max(300, ...refs.map(r => barsFor(r, scriptsById)));
+      const srNeed = Math.max(300, ...refs.filter(r => r && r.sid === "sr").map(r => srBars(r.vals)));
+      try { longArr = await fetchBarsWorker(g.sym, g.tf, Math.max(need, needSr ? srNeed : 300)); arr = longArr.slice(-300); } catch (e) { diag.errors.push(g.sym + " (" + g.tf + "): " + e.message); }
       if (!arr.length) continue;
+      if (need > 300 && longArr.length < need) diag.errors.push(`${g.sym} (${g.tf}): solo hay ${longArr.length} velas de ${need}; la media larga puede no coincidir con la app`);
       diag.prices[g.sym + "@" + g.tf] = arr[arr.length - 1].close;
       const mtfMap = {};
       const loadMtfKey = async (mk) => {
@@ -1549,7 +1806,7 @@ async function runAlertsCheck(env, onlyKvKey = null) {
         if (!TF_SEC[reqTf] || (reqSym === g.sym && reqTf === g.tf)) { mtfMap[mk] = arr; return; }
         if (sub >= 40) { mtfMap[mk] = []; return; }
         sub++;
-        try { mtfMap[mk] = await fetchBarsWorker(reqSym, reqTf, 100); }
+        try { mtfMap[mk] = await fetchBarsWorker(reqSym, reqTf, need); }
         catch (e) { mtfMap[mk] = []; diag.errors.push(reqSym + " (" + reqTf + "): " + e.message); }
       };
       for (const a of g.list) {
@@ -1576,6 +1833,32 @@ async function runAlertsCheck(env, onlyKvKey = null) {
           let err = null;
           for (const c of a.conds) for (const r of [c.left, c.right]) {
             if ((r.type !== "plot" && r.type !== "signal") || runMap.has(r.key)) continue;
+            if (r.sid === "sr") {
+              try {
+                const tk = pineTfToKey(r.vals?.["Temporalidad"]);
+                let bars = longArr;
+                if (tk && tk !== g.tf) {
+                  const mk = "sr|" + tk + "|" + srBars(r.vals);
+                  if (!(mk in mtfMap)) { sub++; mtfMap[mk] = await fetchBarsWorker(g.sym, tk, srBars(r.vals)); }
+                  bars = mtfMap[mk];
+                }
+                if (bars.length < 400) { err = "Soporte/Resistencia: solo hay " + bars.length + " velas, hacen falta 400 o más"; continue; }
+                const res = runSrWorker(r.vals, bars);
+                runMap.set(r.key, bars === longArr ? tailRes(res, arr.length) : mapMtfResWorker(res, arr, bars, g.tf, tk));
+              } catch (e) { err = e.message; }
+              continue;
+            }
+            if (r.sid === "rsi" || r.sid === "stoch") {
+              try { runMap.set(r.key, runFastOscWorker(r.sid, r.vals, arr)); } catch (e) { err = e.message; }
+              continue;
+            }
+            if ((r.sid === "ema" || r.sid === "cross") && (!r.vals?.["Temporalidad"] || r.vals["Temporalidad"] === "Gráfico")) {
+              try {
+                const long = barsFor(r, scriptsById) > 300, res = runFastMaWorker(r.sid, r.vals, long ? longArr : arr);
+                runMap.set(r.key, long ? tailRes(res, arr.length) : res);
+              } catch (e) { err = e.message; }
+              continue;
+            }
             const scCode = BUILTIN_CODES[r.sid] || scriptsById.get(r.sid)?.code;
             if (!scCode) { err = "Falta script " + r.sid; continue; }
             const allowAutoTf = r.sid !== "vpvr" && r.sid !== "vpfr";
@@ -1585,19 +1868,20 @@ async function runAlertsCheck(env, onlyKvKey = null) {
                 continue;
               }
               const needMtf = new Set();
-              let res = runScriptWorker(scCode, r.vals, arr, { sym: g.sym, tf: g.tf, mtfMap, allowAutoTf, _needMtf: needMtf });
+              const bars = barsFor(r, scriptsById) > 300 ? longArr : arr;
+              let res = runScriptWorker(scCode, r.vals, bars, { sym: g.sym, tf: g.tf, mtfMap, allowAutoTf, _needMtf: needMtf });
               const missing = [...needMtf].filter(mk => !(mk in mtfMap));
               if (missing.length) {
                 for (const mk of missing) await loadMtfKey(mk);
-                res = runScriptWorker(scCode, r.vals, arr, { sym: g.sym, tf: g.tf, mtfMap, allowAutoTf });
+                res = runScriptWorker(scCode, r.vals, bars, { sym: g.sym, tf: g.tf, mtfMap, allowAutoTf });
               }
-              runMap.set(r.key, res);
+              runMap.set(r.key, bars === arr ? res : tailRes(res, arr.length));
             }
             catch (e) { err = e.message; }
           }
           if (err) { diag.errors.push(g.sym + ": " + err); continue; }
 
-          const matched = a.logic === "OR" ? a.conds.some(c => evalCond(c, runMap, arr, idx)) : a.conds.every(c => evalCond(c, runMap, arr, idx));
+          const matched = evalAlertMatchW(a, runMap, arr, idx);
           if (a.freq === "on_close") { if (_cronBarSeen.size > 2000) _cronBarSeen.clear(); _cronBarSeen.set(seenKey, bTime); }
           if (matched) {
             a.lastBarTime = bTime; _cronBarSeen.set(seenKey, bTime); a.hits = (a.hits || 0) + 1; a.updatedAt = Date.now();
@@ -1606,7 +1890,7 @@ async function runAlertsCheck(env, onlyKvKey = null) {
             const sum = a.conds.map(c => c.left.type === "signal" || c.op === "true" ? c.left.label : `${c.left.label} ${c.op} ${c.right.type === "val" ? c.right.val : c.right.label}`).join(a.logic === "OR" ? " O " : " Y ");
             const px = arr[idx].close, pxStr = !N_(px) ? fmtP(px) : "";
             const title = `📊 ${lbl(a.sym)} (${a.tf})${pxStr ? " · " + pxStr : ""}${cnt}`;
-            notifs.push({ title, body: (a.note || sigMsg || sum) + (a.note && sum ? " · " + sum : ""), dedupId: a.id ? `${cfg.tgChat}:${a.id}:${a.hits}` : null });
+            notifs.push({ alertId: a.id || null, title, body: (a.note || sigMsg || sum) + (a.note && sum ? " · " + sum : ""), dedupId: a.id ? `${cfg.tgChat}:${a.id}:${a.hits}` : null });
             diag.triggered.push(title);
             log.unshift({ s: a.sym, tf: a.tf, kind: "ind", summary: sum, hit: arr[idx].close, note: a.note || sigMsg, t: Date.now(), hits: a.hits, maxHits: a.maxHits > 0 ? a.maxHits : null });
             if (a.freq === "once" || (a.maxHits > 0 && a.hits >= a.maxHits)) a.on = false;
@@ -1618,16 +1902,21 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       }
     }
 
+    let latestDelCheck = delNow;
     if (changed) {
+      // los avisos se guardan antes de marcar las alertas como disparadas
+      if (notifs.length) await savePend(env, name, [...pend, ...notifs]);
       const putAt = Date.now();
       let toPut = { ...data, alertLog: log.slice(0, 50), syncAt: putAt };
       try {
         const latestRaw = await env.SYNC_KV.get(name);
+        if (!latestRaw) { await savePend(env, name, []); continue; }
         if (latestRaw) {
           const latest = JSON.parse(latestRaw);
           if (latest && typeof latest === "object") {
             const lAt = +latest.syncAt || 0, clearedAt = Math.max(+latest.alertLogClearedAt || 0, +data.alertLogClearedAt || 0);
             const mDel = mergeDelW(latest.deletedAlerts, data.deletedAlerts, putAt);
+            latestDelCheck = (latest.deletedAlerts && typeof latest.deletedAlerts === "object") ? latest.deletedAlerts : {};
             const mAlerts = mergeAlertArrW(latest.alerts, data.alerts, mDel, lAt, putAt);
             const mInds = mergeAlertArrW(latest.indAlerts, data.indAlerts, mDel, lAt, putAt);
             const mLog = mergeLogW(latest.alertLog, log, clearedAt);
@@ -1637,21 +1926,23 @@ async function runAlertsCheck(env, onlyKvKey = null) {
       } catch {}
       try { await env.SYNC_KV.put(name, JSON.stringify(toPut)); } catch (e) { diag.errors.push("KV put: " + (e?.message || String(e))); }
     }
-    for (const n of notifs) {
-      if (sub >= 48) break;
-      if (n.dedupId) {
-        try {
-          const dk = await hashKey("al_sent:", n.dedupId);
-          if (await env.SYNC_KV.get(dk)) continue;
-          await env.SYNC_KV.put(dk, "1", { expirationTtl: 300 });
-        } catch {}
-      }
-      sub++;
-      try { await sendPush(cfg, n.title, n.body); } catch (e) { diag.errors.push("Telegram: " + e.message); }
-    }
+    const queue = [...pend, ...notifs.filter(n => !(n.alertId && latestDelCheck[n.alertId]))];
+    if (queue.length || notifs.length) await sendNotifs(env, name, cfg, queue, diag, sub);
   }
   return diag;
 }
+
+// Freno a quien prueba claves (vive en memoria de cada instancia: es una ayuda, no una garantía)
+const _misses = new Map();
+const MISS_WINDOW = 600000, MISS_MAX = 10;
+const missKeys = (ip) => {
+  const m = _misses.get(ip);
+  if (m && Date.now() - m.t < MISS_WINDOW) return m.keys;
+  if (_misses.size > 5000) _misses.clear();
+  const n = { t: Date.now(), keys: new Set() };
+  _misses.set(ip, n);
+  return n.keys;
+};
 
 function getSyncSecret(request) {
   const u8 = request.headers.get("X-Sync-Key-U8");
@@ -1659,28 +1950,72 @@ function getSyncSecret(request) {
   return (request.headers.get("X-Sync-Key") || "").trim();
 }
 
+function safeEq(a, b) {
+  const sa = String(a || ""), sb = String(b || "");
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  return diff === 0;
+}
+
+function corsFor(request, env, isSensitive) {
+  let allow = "*";
+  const extra = {};
+  if (isSensitive && env.APP_URL) {
+    try {
+      const appOrigin = new URL(env.APP_URL.trim()).origin;
+      allow = appOrigin;
+      extra.Vary = "Origin";
+    } catch {}
+  }
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Sync-Key, X-Sync-Key-U8",
+    "Access-Control-Expose-Headers": "X-Worker-Version",
+    "X-Worker-Version": String(WORKER_VER),
+    ...extra
+  };
+}
+
 export default {
   async fetch(request, env) {
-    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Sync-Key, X-Sync-Key-U8", "Access-Control-Expose-Headers": "X-Worker-Version", "X-Worker-Version": String(WORKER_VER) };
+    const u = new URL(request.url);
+    const isSensitive = u.pathname === "/push-test" || u.pathname === "/cron-test" || u.pathname === "/sync";
+    const cors = corsFor(request, env, isSensitive);
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     try {
-    const u = new URL(request.url);
     const kvKeyOf = (sec) => hashKey("sync:", "pm-sync:" + sec);
     if (u.pathname === "/version") return Response.json({ ok: true, version: WORKER_VER }, { headers: { ...cors, "Cache-Control": "no-store" } });
+
+    if (isSensitive) {
+      const sec = getSyncSecret(request), ip = request.headers.get("CF-Connecting-IP") || "?";
+      const miss = missKeys(ip);
+      if (miss.size >= MISS_MAX) return Response.json({ ok: false, error: "Demasiados intentos, espera 10 minutos" }, { status: 429, headers: cors });
+      if (sec.length >= 4) {
+        if (env.SYNC_KEY) {
+          if (!safeEq(sec, env.SYNC_KEY.trim())) { miss.add(sec); return Response.json({ ok: false, error: "Clave de sincronización incorrecta" }, { status: 401, headers: cors }); }
+        } else if (env.SYNC_KV && u.pathname === "/sync" && (request.method === "GET" || request.method === "DELETE") && !(await env.SYNC_KV.get(await kvKeyOf(sec)))) miss.add(sec);
+      }
+    }
 
     if (u.pathname === "/push-test") {
       const secret = getSyncSecret(request);
       if (secret.length < 4) return Response.json({ ok: false, error: "Falta clave de sincronización" }, { status: 401, headers: cors });
+      let dk = null;
       try {
         const body = await request.json();
         if (env.SYNC_KV && body.alertId) {
-          const dk = await hashKey("al_sent:", `${(body.tgChat || secret).trim()}:${body.alertId}:${body.hitNum || 1}`);
+          dk = await hashKey("al_sent:", `${(body.tgChat || secret).trim()}:${body.alertId}:${body.hitNum || 1}`);
           if (await env.SYNC_KV.get(dk)) return Response.json({ ok: true, dedup: true }, { headers: cors });
           await env.SYNC_KV.put(dk, "1", { expirationTtl: 300 });
         }
         await sendPush(body, body.title || "Prueba de alertas", body.message || "Tu Worker puede avisarte por Telegram con el navegador cerrado.");
         return Response.json({ ok: true }, { headers: cors });
-      } catch (e) { return Response.json({ ok: false, error: e.message }, { status: 400, headers: cors }); }
+      } catch (e) {
+        if (dk) try { await env.SYNC_KV.delete(dk); } catch {}
+        return Response.json({ ok: false, error: e.message }, { status: 400, headers: cors });
+      }
     }
     if (u.pathname === "/cron-test") {
       const secret = getSyncSecret(request);
@@ -1692,6 +2027,18 @@ export default {
       const secret = getSyncSecret(request);
       if (secret.length < 4) return Response.json({ ok: false, error: "Clave demasiado corta (mín. 4 caracteres)" }, { status: 401, headers: cors });
       const kvKey = await kvKeyOf(secret);
+      if (request.method === "DELETE") {
+        await env.SYNC_KV.delete(kvKey);
+        await env.SYNC_KV.delete("pend:" + kvKey);
+        let names = [];
+        try {
+          const parsed = JSON.parse((await env.SYNC_KV.get(SYNC_INDEX_KEY)) || "[]");
+          if (Array.isArray(parsed)) names = parsed;
+        } catch {}
+        if (names.includes(kvKey)) await env.SYNC_KV.put(SYNC_INDEX_KEY, JSON.stringify(names.filter(k => k !== kvKey)));
+        _knownSyncKeys.delete(kvKey);
+        return Response.json({ ok: true, deleted: true }, { headers: { ...cors, "Cache-Control": "no-store" } });
+      }
       if (request.method === "GET") return new Response((await env.SYNC_KV.get(kvKey)) || JSON.stringify({ empty: true }), { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
       if (request.method === "POST" || request.method === "PUT") {
         const body = await request.text();
@@ -1701,6 +2048,7 @@ export default {
         let cur = null;
         try { const rawCur = await env.SYNC_KV.get(kvKey); if (rawCur) cur = JSON.parse(rawCur); } catch {}
         const nowTs = Date.now();
+        if (!cur && !env.SYNC_KEY && secret.length < 12) return Response.json({ ok: false, error: "Las claves nuevas necesitan 12 caracteres o más (usa «Generar»)" }, { status: 400, headers: cors });
         if (inc.alertsOnly && (!cur || typeof cur !== "object")) {
           return Response.json({ ok: false, needFull: true, error: "Se requiere sincronización completa inicial" }, { status: 409, headers: cors });
         }
@@ -1746,7 +2094,14 @@ export default {
       return new Response("Method not allowed", { status: 405, headers: cors });
     }
     const target = u.searchParams.get("url");
-    if (!target || !/^https:\/\/(query[12]\.finance\.yahoo\.com|api\.bybit\.com|www\.okx\.com|api\.bitget\.com|www\.deribit\.com|fapi\.binance\.com)\//.test(target)) {
+    let _tu = null;
+    try { if (target) _tu = new URL(target); } catch {}
+    const _okTarget = _tu && _tu.protocol === "https:" && !_tu.username && !_tu.password && (!_tu.port || _tu.port === "443") &&
+      (
+        /^(query[12]\.finance\.yahoo\.com|api\.bybit\.com|www\.okx\.com|api\.bitget\.com|www\.deribit\.com|fapi\.binance\.com)$/.test(_tu.hostname) ||
+        (_tu.hostname === "api.coinmarketcap.com" && _tu.pathname.startsWith("/data-api/v3/") && !_tu.pathname.includes("..") && !target.includes("\\"))
+      );
+    if (!_okTarget) {
       if (!target && (request.headers.get("Accept") || "").includes("text/html")) {
         const me = u.origin, app = (env.APP_URL || "").trim(), link = app ? app + (app.includes("#") ? "&" : "#") + "cf=" + encodeURIComponent(btoa(JSON.stringify({ p: me }))) : "";
         const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1760,5 +2115,5 @@ export default {
       return Response.json({ ok: false, error: e?.message || String(e) }, { status: 500, headers: cors });
     }
   },
-  async scheduled(_event, env) { await runAlertsCheck(env); }
+  async scheduled(event, env) { await runAlertsCheck(env, null, cronSlot(event)); }
 };
