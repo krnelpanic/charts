@@ -1713,6 +1713,17 @@ async function sendNotifs(env, name, cfg, list, diag, sub) {
   await savePend(env, name, left);
 }
 
+// ¿Puede dispararse la alerta en esta pasada? Si no, no se descargan velas ni se ejecuta su script.
+// "Una vez por vela": se revisa en cada pasada hasta que salta, y de nuevo en la vela siguiente.
+// "Al cierre": basta con una revisión por cada vela cerrada.
+function alertDue(a, seenKey, nowSec) {
+  const s = TF_SEC[a.tf];
+  if (!s || s > 7 * 86400) return true;
+  if (a.freq === "per_bar") return !(a.lastBarTime > 0 && nowSec < a.lastBarTime + s);
+  if (a.freq === "on_close") return Math.max(a.lastBarTime || 0, _cronBarSeen.get(seenKey) || 0) < Math.floor(nowSec / s) * s - s;
+  return true;
+}
+
 async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
   const diag = { keys: 0, priceAlerts: 0, indAlerts: 0, prices: {}, triggered: [], errors: [] };
   if (!env.SYNC_KV) { diag.errors.push("Falta SYNC_KV"); return diag; }
@@ -1782,6 +1793,7 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
     const scriptsById = new Map((Array.isArray(data.scripts) ? data.scripts : []).map(s => [s.id, s]));
     const groups = new Map();
     for (const a of activeI) {
+      if (slot != null && !alertDue(a, name + "|" + a.id, Date.now() / 1000)) continue;
       const k = a.sym + "|" + a.tf;
       if (!groups.has(k)) groups.set(k, { sym: a.sym, tf: a.tf, list: [] });
       groups.get(k).list.push(a);
