@@ -2260,9 +2260,209 @@ function runFastBuiltinWorker(sid, vals, arr, ctx = {}) {
   return null;
 }
 
+function fastScriptHash(code) {
+  const s = String(code || "").replace(/\r\n/g, "\n").trim();
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return "h" + (h >>> 0).toString(16).padStart(8, "0") + "_" + s.length;
+}
+
+// Helpers nativos compactos usados por scripts propios compilados en CUSTOM_FAST
+const _CF = {
+  na: (v) => v == null || (typeof v === "number" && !Number.isFinite(v)),
+  tr: (v) => v !== false && v != null && v !== 0 && !Number.isNaN(v),
+  nz: (v, r = 0) => (v == null || (typeof v === "number" && !Number.isFinite(v))) ? r : v,
+  add: (a, b) => (typeof a === "string" || typeof b === "string") ? String(a ?? "") + String(b ?? "") : (_CF.na(a) || _CF.na(b) ? null : a + b),
+  sub: (a, b) => _CF.na(a) || _CF.na(b) ? null : a - b,
+  mul: (a, b) => _CF.na(a) || _CF.na(b) ? null : a * b,
+  div: (a, b) => _CF.na(a) || _CF.na(b) || b === 0 ? null : a / b,
+  mod: (a, b) => _CF.na(a) || _CF.na(b) || b === 0 ? null : a % b,
+  eq: (a, b) => !_CF.na(a) && !_CF.na(b) && a === b,
+  ne: (a, b) => _CF.na(a) || _CF.na(b) || a !== b,
+  lt: (a, b) => !_CF.na(a) && !_CF.na(b) && a < b,
+  le: (a, b) => !_CF.na(a) && !_CF.na(b) && a <= b,
+  gt: (a, b) => !_CF.na(a) && !_CF.na(b) && a > b,
+  ge: (a, b) => !_CF.na(a) && !_CF.na(b) && a >= b,
+  neg: (a) => _CF.na(a) ? null : -a,
+  sma: (s, x, n, i, L) => {
+    const p = Math.max(1, Math.trunc(n || 1));
+    if (!s.b) { s.b = new Array(L).fill(null); s.sum = 0; s.bad = 0; s.p = p; }
+    const v = _CF.na(x) ? null : x; s.b[i] = v;
+    if (s.p !== p) { if (i < p - 1) return null; let sm = 0; for (let j = i - p + 1; j <= i; j++) { if (s.b[j] == null) return null; sm += s.b[j]; } return sm / p; }
+    if (v == null) s.bad++; else s.sum += v;
+    if (i >= p) { const o = s.b[i - p]; if (o == null) s.bad--; else s.sum -= o; }
+    return (i >= p - 1 && s.bad === 0) ? s.sum / p : null;
+  },
+  sum: (s, x, n, i, L) => {
+    const p = Math.max(1, Math.trunc(n || 1));
+    if (!s.b) { s.b = new Array(L).fill(null); s.sum = 0; s.bad = 0; s.p = p; }
+    const v = _CF.na(x) ? null : x; s.b[i] = v;
+    if (s.p !== p) { if (i < p - 1) return null; let sm = 0; for (let j = i - p + 1; j <= i; j++) { if (s.b[j] == null) return null; sm += s.b[j]; } return sm; }
+    if (v == null) s.bad++; else s.sum += v;
+    if (i >= p) { const o = s.b[i - p]; if (o == null) s.bad--; else s.sum -= o; }
+    return (i >= p - 1 && s.bad === 0) ? s.sum : null;
+  },
+  ema: (s, x, n) => {
+    const p = Math.max(1, Math.trunc(n || 1));
+    if (_CF.na(x)) return null;
+    if (s.v == null) { s.sum = (s.sum || 0) + x; s.c = (s.c || 0) + 1; if (s.c < p) return null; s.v = s.sum / p; return s.v; }
+    const a = 2 / (p + 1); s.v = x * a + s.v * (1 - a); return s.v;
+  },
+  rma: (s, x, n) => {
+    const p = Math.max(1, Math.trunc(n || 1));
+    if (_CF.na(x)) return null;
+    if (s.v == null) { s.sum = (s.sum || 0) + x; s.c = (s.c || 0) + 1; if (s.c < p) return null; s.v = s.sum / p; return s.v; }
+    const a = 1 / p; s.v = x * a + s.v * (1 - a); return s.v;
+  },
+  wma: (s, x, n, i, L) => {
+    const p = Math.max(1, Math.trunc(n || 1));
+    if (!s.b) s.b = new Array(L).fill(null);
+    s.b[i] = _CF.na(x) ? null : x;
+    if (i < p - 1) return null;
+    let sm = 0, w = 0; for (let j = 0; j < p; j++) { const v = s.b[i - p + 1 + j]; if (v == null) return null; sm += v * (j + 1); w += j + 1; }
+    return sm / w;
+  },
+  stdev: (s, x, n, i, L) => {
+    const m = _CF.sma(s, x, n, i, L); if (m == null) return null;
+    const p = Math.max(1, Math.trunc(n || 1)); let sq = 0;
+    for (let j = i - p + 1; j <= i; j++) { const d = s.b[j] - m; sq += d * d; }
+    return Math.sqrt(sq / p);
+  },
+  hi: (s, x, n, i, L) => {
+    const p = Math.max(1, Math.trunc(n || 1));
+    if (!s.b) { s.b = new Array(L).fill(null); s.dq = new Int32Array(L); s.hd = 0; s.tl = 0; s.bd = -1; s.p = p; }
+    const v = _CF.na(x) ? null : x, b = s.b; b[i] = v;
+    if (s.p !== p) { if (i < p - 1) return null; let mx = -Infinity; for (let j = i - p + 1; j <= i; j++) { if (b[j] == null) return null; if (b[j] > mx) mx = b[j]; } return mx; }
+    if (v == null) { s.bd = i; s.hd = s.tl = 0; return null; }
+    const dq = s.dq; while (s.tl > s.hd && b[dq[s.tl - 1]] <= v) s.tl--;
+    dq[s.tl++] = i; if (dq[s.hd] <= i - p) s.hd++;
+    return (i < p - 1 || s.bd > i - p) ? null : b[dq[s.hd]];
+  },
+  lo: (s, x, n, i, L) => {
+    const p = Math.max(1, Math.trunc(n || 1));
+    if (!s.b) { s.b = new Array(L).fill(null); s.dq = new Int32Array(L); s.hd = 0; s.tl = 0; s.bd = -1; s.p = p; }
+    const v = _CF.na(x) ? null : x, b = s.b; b[i] = v;
+    if (s.p !== p) { if (i < p - 1) return null; let mn = Infinity; for (let j = i - p + 1; j <= i; j++) { if (b[j] == null) return null; if (b[j] < mn) mn = b[j]; } return mn; }
+    if (v == null) { s.bd = i; s.hd = s.tl = 0; return null; }
+    const dq = s.dq; while (s.tl > s.hd && b[dq[s.tl - 1]] >= v) s.tl--;
+    dq[s.tl++] = i; if (dq[s.hd] <= i - p) s.hd++;
+    return (i < p - 1 || s.bd > i - p) ? null : b[dq[s.hd]];
+  },
+  rsi: (s, x, n = 14) => {
+    if (!s.u) { s.p = null; s.u = {}; s.d = {}; }
+    if (_CF.na(x)) return null;
+    if (s.p == null) { s.p = x; return null; }
+    const u = x > s.p ? x - s.p : 0, d = s.p > x ? s.p - x : 0; s.p = x;
+    const ur = _CF.rma(s.u, u, n), dr = _CF.rma(s.d, d, n);
+    return ur == null || dr == null ? null : dr === 0 ? 100 : ur === 0 ? 0 : 100 - 100 / (1 + ur / dr);
+  },
+  stoch: (s, src, hi, lo, n, i, L) => {
+    const p = Math.max(1, Math.trunc(n || 14));
+    if (!s.h) { s.h = {}; s.l = {}; }
+    const mx = _CF.hi(s.h, hi, p, i, L), mn = _CF.lo(s.l, lo, p, i, L);
+    if (mx == null || mn == null || _CF.na(src)) return null;
+    return mx === mn ? 50 : 100 * (src - mn) / (mx - mn);
+  },
+  bb: (s, x, n = 20, k = 2, i, L) => {
+    const m = _CF.sma(s, x, n, i, L); if (m == null) return [null, null, null];
+    const p = Math.max(1, Math.trunc(n)); let sq = 0;
+    for (let j = i - p + 1; j <= i; j++) { const d = s.b[j] - m; sq += d * d; }
+    const dv = k * Math.sqrt(sq / p); return [m, m + dv, m - dv];
+  },
+  macd: (s, x, f = 12, sl = 26, sg = 9) => {
+    if (!s.f) { s.f = {}; s.s = {}; s.g = {}; }
+    const ef = _CF.ema(s.f, x, f), es = _CF.ema(s.s, x, sl);
+    if (ef == null || es == null) return [null, null, null];
+    const m = ef - es, sig = _CF.ema(s.g, m, sg); return [m, sig, sig == null ? null : m - sig];
+  },
+  st: (s, f, ap, tr, hl2, c, i) => {
+    if (!s.a) s.a = {};
+    const a = _CF.rma(s.a, tr, ap); if (a == null) return [null, 1];
+    let ub = hl2 + f * a, lb = hl2 - f * a;
+    if (s.pl != null) { lb = (lb > s.pl || c[i - 1] < s.pl) ? lb : s.pl; ub = (ub < s.pu || c[i - 1] > s.pu) ? ub : s.pu; }
+    const dir = s.pa == null ? 1 : s.pst === s.pu ? (c[i] > ub ? -1 : 1) : (c[i] < lb ? 1 : -1), res = dir === -1 ? lb : ub;
+    s.pu = ub; s.pl = lb; s.pa = a; s.pst = res; return [res, dir];
+  },
+  dmi: (s, dl, as, h, l, tr, i) => {
+    if (!s.t) { s.t = {}; s.p = {}; s.m = {}; s.ax = {}; }
+    if (i === 0) return [null, null, null];
+    const up = h[i] - h[i - 1], dn = l[i - 1] - l[i], pd = (up > dn && up > 0) ? up : 0, md = (dn > up && dn > 0) ? dn : 0;
+    const trr = _CF.rma(s.t, tr, dl), pr = _CF.rma(s.p, pd, dl), mr = _CF.rma(s.m, md, dl);
+    if (!trr) return [null, null, null];
+    const pdi = 100 * pr / trr, mdi = 100 * mr / trr, dx = (pdi + mdi) ? 100 * Math.abs(pdi - mdi) / (pdi + mdi) : 0;
+    return [pdi, mdi, _CF.rma(s.ax, dx, as)];
+  },
+  chg: (s, x, n = 1, i, L) => {
+    if (!s.b) s.b = new Array(L).fill(null);
+    const p = Math.max(1, Math.trunc(n)); s.b[i] = _CF.na(x) ? null : x;
+    return i < p || s.b[i] == null || s.b[i - p] == null ? null : s.b[i] - s.b[i - p];
+  },
+  roc: (s, x, n = 1, i, L) => {
+    if (!s.b) s.b = new Array(L).fill(null);
+    const p = Math.max(1, Math.trunc(n)); s.b[i] = _CF.na(x) ? null : x;
+    return i < p || s.b[i] == null || !s.b[i - p] ? null : 100 * (s.b[i] - s.b[i - p]) / s.b[i - p];
+  },
+  cci: (s, x, n = 20, i, L) => {
+    const m = _CF.sma(s, x, n, i, L); if (m == null) return null;
+    const p = Math.max(1, Math.trunc(n)); let md = 0;
+    for (let j = i - p + 1; j <= i; j++) md += Math.abs(s.b[j] - m);
+    md /= p; return md === 0 ? 0 : (s.b[i] - m) / (0.015 * md);
+  },
+  xo: (s, a, b) => { const ok = !_CF.na(a) && !_CF.na(b) && !_CF.na(s.a) && !_CF.na(s.b) && a > b && s.a <= s.b; s.a = a; s.b = b; return ok; },
+  xu: (s, a, b) => { const ok = !_CF.na(a) && !_CF.na(b) && !_CF.na(s.a) && !_CF.na(s.b) && a < b && s.a >= s.b; s.a = a; s.b = b; return ok; },
+  xc: (s, a, b) => { const ok = !_CF.na(a) && !_CF.na(b) && !_CF.na(s.a) && !_CF.na(s.b) && ((a > b && s.a <= s.b) || (a < b && s.a >= s.b)); s.a = a; s.b = b; return ok; },
+  ris: (s, x, n, i, L) => { if (!s.b) s.b = new Array(L).fill(null); s.b[i] = _CF.na(x) ? null : x; const p = Math.max(1, Math.trunc(n)); if (i < p) return false; for (let j = i - p + 1; j <= i; j++) if (s.b[j] == null || s.b[j - 1] == null || s.b[j] <= s.b[j - 1]) return false; return true; },
+  fal: (s, x, n, i, L) => { if (!s.b) s.b = new Array(L).fill(null); s.b[i] = _CF.na(x) ? null : x; const p = Math.max(1, Math.trunc(n)); if (i < p) return false; for (let j = i - p + 1; j <= i; j++) if (s.b[j] == null || s.b[j - 1] == null || s.b[j] >= s.b[j - 1]) return false; return true; },
+  vw: (s, cond, src, occ = 0) => { if (!s.h) s.h = []; if (_CF.tr(cond)) s.h.push(src); const k = Math.trunc(occ), ix = s.h.length - 1 - k; return k >= 0 && ix >= 0 ? s.h[ix] : null; },
+  bs: (s, cond) => { if (_CF.tr(cond)) s.c = 0; else if (s.c != null) s.c++; return s.c ?? null; },
+  ph: (s, x, lf, rt, i, L) => { if (!s.b) s.b = new Array(L).fill(null); s.b[i] = _CF.na(x) ? null : x; lf = Math.trunc(lf); rt = Math.trunc(rt); if (i < lf + rt) return null; const p = i - rt, v = s.b[p]; if (v == null) return null; for (let j = p - lf; j < p; j++) if (s.b[j] == null || s.b[j] >= v) return null; for (let j = p + 1; j <= p + rt; j++) if (s.b[j] == null || s.b[j] > v) return null; return v; },
+  pl: (s, x, lf, rt, i, L) => { if (!s.b) s.b = new Array(L).fill(null); s.b[i] = _CF.na(x) ? null : x; lf = Math.trunc(lf); rt = Math.trunc(rt); if (i < lf + rt) return null; const p = i - rt, v = s.b[p]; if (v == null) return null; for (let j = p - lf; j < p; j++) if (s.b[j] == null || s.b[j] <= v) return null; for (let j = p + 1; j <= p + rt; j++) if (s.b[j] == null || s.b[j] < v) return null; return v; },
+  cum: (s, x) => { s.v = (s.v || 0) + (_CF.na(x) ? 0 : x); return s.v; },
+  fixnan: (s, x) => { if (!_CF.na(x)) s.v = x; return s.v ?? null; },
+  vwap: (s, x, vol, tm, i, anc) => { const day = Math.floor(tm[i] / 86400); if (anc !== undefined ? _CF.tr(anc) : day !== s.d) { s.d = day; s.pv = 0; s.v = 0; } if (!_CF.na(x)) { s.pv += x * vol[i]; s.v += vol[i]; } return s.v ? s.pv / s.v : null; },
+  tfchg: (s, t, tm, i) => { const k = Math.floor(tm[i] / tfToSecWorker(t, 86400)), ch = s.p != null && s.p !== k; s.p = k; return ch; },
+  sec: (arr, ctx, targetTf, kind, srcName, len) => {
+    const emaSma = (sArr, n) => { const p = Math.max(1, Math.trunc(n)), M = sArr.length, out = new Array(M), al = 2 / (p + 1), ial = 1 - al; let v = null, sum = 0, cnt = 0; for (let i = 0; i < M; i++) { const x = sArr[i]; if (!Number.isFinite(x)) { out[i] = null; continue; } if (v === null) { sum += x; cnt++; if (cnt < p) { out[i] = null; continue; } v = sum / p; out[i] = v; } else { v = x * al + v * ial; out[i] = v; } } return out; };
+    const chartTf = ctx.tf || "1D", tk = pineTfToKey(targetTf);
+    if (!tk || tk === chartTf) {
+      const L = arr.length, src = new Float64Array(L);
+      for (let i = 0; i < L; i++) { const b = arr[i]; src[i] = srcName === "open" ? b.open : srcName === "high" ? b.high : srcName === "low" ? b.low : srcName === "volume" ? b.volume : srcName === "hl2" ? (b.high + b.low) * 0.5 : srcName === "hlc3" ? (b.high + b.low + b.close) / 3 : srcName === "ohlc4" ? (b.open + b.high + b.low + b.close) * 0.25 : b.close; }
+      if (kind === "id") return src;
+      if (kind === "rsi") return mPineRsi(src, len);
+      if (kind === "sma") return mSma(src, len);
+      if (kind === "ema") return emaSma(src, len);
+      if (kind === "rma") return mPineRma(src, len);
+      if (kind === "atr") return mPineRma(mTr(arr), len);
+      return new Array(L).fill(null);
+    }
+    const secBars = ctx.mtfMap?.[tk];
+    if (!secBars || !secBars.length) { if (ctx._needMtf) ctx._needMtf.add(tk); return new Array(arr.length).fill(null); }
+    const M = secBars.length, src = new Float64Array(M);
+    for (let i = 0; i < M; i++) { const b = secBars[i]; src[i] = srcName === "open" ? b.open : srcName === "high" ? b.high : srcName === "low" ? b.low : srcName === "volume" ? b.volume : srcName === "hl2" ? (b.high + b.low) * 0.5 : srcName === "hlc3" ? (b.high + b.low + b.close) / 3 : srcName === "ohlc4" ? (b.open + b.high + b.low + b.close) * 0.25 : b.close; }
+    let vals = src;
+    if (kind === "rsi") vals = mPineRsi(src, len);
+    else if (kind === "sma") vals = mSma(src, len);
+    else if (kind === "ema") vals = emaSma(src, len);
+    else if (kind === "rma") vals = mPineRma(src, len);
+    else if (kind === "atr") vals = mPineRma(mTr(secBars), len);
+    return mapMtfSeriesWorker(arr, secBars, vals, chartTf, tk);
+  }
+};
+
+/*__CUSTOM_FAST_START__*/
+const CUSTOM_FAST = {};
+/*__CUSTOM_FAST_END__*/
+
+function fastEntryFor(sid, scripts) {
+  if (!sid || BUILTIN_CODES[sid]) return null;
+  const code = scripts.get(sid)?.code;
+  if (!code) return null;
+  return CUSTOM_FAST[fastScriptHash(code)] || null;
+}
+
 // Cada pasada tiene su propio límite de CPU: lotes acotados sin escribir en KV
 const HEAVY_PER_RUN = 1, LIGHT_PER_RUN = 3;
-const isHeavy = (g, scripts) => g.list.some(a => (a.conds || []).some(c => [c.left, c.right].some(r => r && (r.sid === "sr" || (r.sid && !BUILTIN_CODES[r.sid]) || barsFor(r, scripts) > 300))));
+const isHeavy = (g, scripts) => g.list.some(a => (a.conds || []).some(c => [c.left, c.right].some(r => r && (r.sid === "sr" || (r.sid && !BUILTIN_CODES[r.sid] && !fastEntryFor(r.sid, scripts)) || barsFor(r, scripts) > 300))));
 function groupsThisRun(groups, scripts, slot) {
   if (slot == null) return groups; // prueba manual: se revisan todas
   const light = [], heavy = [];
@@ -2676,6 +2876,20 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
             }
             const scCode = BUILTIN_CODES[r.sid] || scriptsById.get(r.sid)?.code;
             if (!scCode) { err = "Falta script " + r.sid; continue; }
+            const cfEnt = !BUILTIN_CODES[r.sid] ? CUSTOM_FAST[fastScriptHash(scCode)] : null;
+            if (cfEnt && typeof cfEnt.run === "function") {
+              try {
+                const needMtf = new Set();
+                let res = cfEnt.run(r.vals, bars, { sym: g.sym, tf: g.tf, mtfMap, _needMtf: needMtf });
+                const missing = [...needMtf].filter(mk => !(mk in mtfMap));
+                if (missing.length) {
+                  for (const mk of missing) await loadMtfKey(mk);
+                  res = cfEnt.run(r.vals, bars, { sym: g.sym, tf: g.tf, mtfMap });
+                }
+                runMap.set(r.key, bars === arr ? res : tailRes(res, arr.length));
+                continue;
+              } catch {}
+            }
             const allowAutoTf = r.sid !== "vpvr" && r.sid !== "vpfr";
             try {
               const needMtf = new Set();
@@ -2792,7 +3006,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     try {
     const kvKeyOf = (sec) => hashKey("sync:", "pm-sync:" + sec);
-    if (u.pathname === "/version") return Response.json({ ok: true, version: WORKER_VER }, { headers: { ...cors, "Cache-Control": "no-store" } });
+    if (u.pathname === "/version") return Response.json({ ok: true, version: WORKER_VER, fast: Object.keys(CUSTOM_FAST) }, { headers: { ...cors, "Cache-Control": "no-store" } });
 
     if (isSensitive) {
       const sec = getSyncSecret(request), ip = request.headers.get("CF-Connecting-IP") || "?";
