@@ -180,6 +180,7 @@ function lastClosedOpenSecCrypto(nowSec, tfKey) {
 }
 
 function parseSymEx(s, srcHint) {
+  s = String(s || "");
   for (const [id, pr] of EX_PREF) if (s.startsWith(pr)) {
     const pair = s.slice(pr.length);
     return { ex: id, pair, coin: pair.replace(/(USDT|USDC|USD)$/, "") };
@@ -665,27 +666,63 @@ function splitPineLines(code) {
   return out;
 }
 function tokCode(s, isPine = true) {
-  const tok = []; let i = 0, nl = false;
+  const tok = [], L = s.length; let i = 0, nl = false;
   tok.nlAt = new Set();
-  while (i < s.length) {
-    const c = s[i];
-    if (/\s/.test(c)) { if (c === "\n") nl = true; i++; continue; }
+  const isHex = (ch) => (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
+  const isIdStart = (ch) => (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 36;
+  const isIdPart = (ch) => isIdStart(ch) || (ch >= 48 && ch <= 57);
+  while (i < L) {
+    const cc = s.charCodeAt(i);
+    if (cc <= 32) { if (cc === 10) nl = true; i++; continue; }
     if (nl && tok.length) tok.nlAt.add(tok.length);
     nl = false;
-    if (!isPine && c === "/" && s[i + 1] === "/") { while (i < s.length && s[i] !== "\n") i++; continue; }
-    if (!isPine && c === "/" && s[i + 1] === "*") { i += 2; while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++; i += 2; continue; }
-    if (c === '"' || c === "'") {
-      const q = c; let val = ""; i++;
-      while (i < s.length) { const ch = s[i++]; if (ch === "\\" && i < s.length) { const n = s[i++]; val += n === "n" ? "\n" : n === "t" ? "\t" : n; continue; } if (ch === q) break; val += ch; }
+    if (!isPine && cc === 47) {
+      const n1 = s.charCodeAt(i + 1);
+      if (n1 === 47) { while (i < L && s.charCodeAt(i) !== 10) i++; continue; }
+      if (n1 === 42) { i += 2; while (i < L && !(s.charCodeAt(i) === 42 && s.charCodeAt(i + 1) === 47)) i++; i += 2; continue; }
+    }
+    if (cc === 34 || cc === 39) {
+      const q = cc; let val = ""; i++;
+      let start = i;
+      while (i < L) {
+        const ch = s.charCodeAt(i);
+        if (ch === 92 && i + 1 < L) {
+          val += s.slice(start, i);
+          const n = s.charCodeAt(i + 1);
+          val += n === 110 ? "\n" : n === 116 ? "\t" : s[i + 1];
+          i += 2; start = i; continue;
+        }
+        if (ch === q) { val += s.slice(start, i); i++; break; }
+        i++;
+      }
       tok.push({ t: "str", v: val }); continue;
     }
-    if (isPine && c === "#" && /[0-9a-fA-F]{3}/.test(s.slice(i + 1, i + 9))) { const m = s.slice(i).match(/^#[0-9a-fA-F]{3,8}/); tok.push({ t: "str", v: m[0] }); i += m[0].length; continue; }
-    if (/\d/.test(c) || (c === "." && /\d/.test(s[i + 1] || ""))) { const m = s.slice(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/); tok.push({ t: "num", v: parseFloat(m[0]) }); i += m[0].length; continue; }
-    if (/[A-Za-z_$]/.test(c)) { const m = s.slice(i).match(/^[A-Za-z_$]\w*/); tok.push({ t: "id", v: m[0] }); i += m[0].length; continue; }
-    const tri = s.slice(i, i + 3); if (tri === "===" || tri === "!==") { tok.push({ t: "op", v: tri }); i += 3; continue; }
-    const two = s.slice(i, i + 2);
-    if ([":=","=>","==","!=","<=",">=","+=","-=","*=","/=","%=","&&","||","++","--"].includes(two)) { tok.push({ t: "op", v: two }); i += 2; continue; }
-    tok.push({ t: "op", v: c }); i++;
+    if (isPine && cc === 35 && i + 3 < L && isHex(s.charCodeAt(i + 1)) && isHex(s.charCodeAt(i + 2)) && isHex(s.charCodeAt(i + 3))) {
+      let j = i + 4; const maxJ = Math.min(L, i + 9);
+      while (j < maxJ && isHex(s.charCodeAt(j))) j++;
+      tok.push({ t: "str", v: s.slice(i, j) }); i = j; continue;
+    }
+    if ((cc >= 48 && cc <= 57) || (cc === 46 && i + 1 < L && s.charCodeAt(i + 1) >= 48 && s.charCodeAt(i + 1) <= 57)) {
+      let j = i;
+      while (j < L && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j++;
+      if (j < L && s.charCodeAt(j) === 46) { j++; while (j < L && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j++; }
+      if (j < L && (s.charCodeAt(j) === 101 || s.charCodeAt(j) === 69)) {
+        let k = j + 1;
+        if (k < L && (s.charCodeAt(k) === 43 || s.charCodeAt(k) === 45)) k++;
+        if (k < L && s.charCodeAt(k) >= 48 && s.charCodeAt(k) <= 57) { j = k + 1; while (j < L && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j++; }
+      }
+      tok.push({ t: "num", v: parseFloat(s.slice(i, j)) }); i = j; continue;
+    }
+    if (isIdStart(cc)) {
+      let j = i + 1;
+      while (j < L && isIdPart(s.charCodeAt(j))) j++;
+      tok.push({ t: "id", v: s.slice(i, j) }); i = j; continue;
+    }
+    const c0 = s[i], c1 = s[i + 1], c2 = s[i + 2];
+    if ((c0 === "=" || c0 === "!") && c1 === "=" && c2 === "=") { tok.push({ t: "op", v: c0 + "==" }); i += 3; continue; }
+    if (c1 === "=" && (c0 === ":" || c0 === "=" || c0 === "!" || c0 === "<" || c0 === ">" || c0 === "+" || c0 === "-" || c0 === "*" || c0 === "/" || c0 === "%")) { tok.push({ t: "op", v: c0 + c1 }); i += 2; continue; }
+    if ((c0 === "=" && c1 === ">") || (c0 === "&" && c1 === "&") || (c0 === "|" && c1 === "|") || (c0 === "+" && c1 === "+") || (c0 === "-" && c1 === "-")) { tok.push({ t: "op", v: c0 + c1 }); i += 2; continue; }
+    tok.push({ t: "op", v: c0 }); i++;
   }
   return tok;
 }
@@ -970,12 +1007,133 @@ function parseJsProg(code) {
   return { body };
 }
 
+function analyzePineProg(prog) {
+  if (prog._plan) return prog._plan;
+  const needHist = new Set();
+  const varNames = new Set();
+  const slots = new Map();
+  let nSt = 0;
+  const regSt = (nd) => { if (nd._sid === undefined) { nd._sid = nSt++; slots.set(nd, nd._sid); } };
+  const walkE = (n) => {
+    if (!n) return;
+    switch (n.t) {
+      case "idx":
+        if (n.o && n.o.t === "id") needHist.add(n.o.n);
+        else regSt(n);
+        walkE(n.o); walkE(n.i); break;
+      case "call":
+        regSt(n);
+        if (n.args) for (let i = 0; i < n.args.length; i++) walkE(n.args[i]);
+        if (n.kw) for (let i = 0; i < n.kw.length; i++) walkE(n.kw[i][1]);
+        walkE(n.f); break;
+      case "mem": walkE(n.o); break;
+      case "un": walkE(n.x); break;
+      case "or": case "and": case "bin": walkE(n.l); walkE(n.r); break;
+      case "tern": walkE(n.c); walkE(n.a); walkE(n.b); break;
+      case "arr": for (let i = 0; i < n.els.length; i++) walkE(n.els[i]); break;
+    }
+  };
+  const walkB = (stmts) => {
+    for (let i = 0; i < stmts.length; i++) {
+      const st = stmts[i];
+      if (st.t === "expr") walkE(st.e);
+      else if (st.t === "assign") {
+        varNames.add(st.name);
+        if (st.isVar) needHist.add(st.name);
+        if (st.rhs.t === "if" || st.rhs.t === "switch") walkB([st.rhs]); else walkE(st.rhs);
+      } else if (st.t === "tassign") {
+        for (const v of st.vars) { varNames.add(v); if (st.isVar) needHist.add(v); }
+        if (st.rhs.t === "if" || st.rhs.t === "switch") walkB([st.rhs]); else walkE(st.rhs);
+      } else if (st.t === "if") {
+        for (const br of st.branches) { walkE(br.cond); walkB(br.body); }
+        if (st.els.length) walkB(st.els);
+      } else if (st.t === "switch") {
+        walkE(st.sw);
+        for (const cs of st.cases) { if (cs.pats) for (const p of cs.pats) walkE(p); walkB(cs.body); }
+      } else if (st.t === "forr") { walkE(st.from); walkE(st.to); walkE(st.step); walkB(st.body); }
+      else if (st.t === "forin") { walkE(st.iter); walkB(st.body); }
+      else if (st.t === "while") { walkE(st.cond); walkB(st.body); }
+    }
+  };
+  walkB(prog.body);
+  for (const fn of prog.fns.values()) walkB(fn.body);
+  for (const fn of prog.methods.values()) walkB(fn.body);
+  const tagHist = (stmts) => {
+    for (let i = 0; i < stmts.length; i++) {
+      const st = stmts[i];
+      if (st.t === "assign") { st._hist = needHist.has(st.name); if (st.rhs.t === "if" || st.rhs.t === "switch") tagHist([st.rhs]); }
+      else if (st.t === "if") { for (const br of st.branches) tagHist(br.body); if (st.els.length) tagHist(st.els); }
+      else if (st.t === "switch") { for (const cs of st.cases) tagHist(cs.body); }
+      else if (st.t === "forr" || st.t === "forin" || st.t === "while") tagHist(st.body);
+    }
+  };
+  tagHist(prog.body);
+  for (const fn of prog.fns.values()) tagHist(fn.body);
+  for (const fn of prog.methods.values()) tagHist(fn.body);
+  const plan = { needHist, varNames, slots, nSt };
+  prog._plan = plan;
+  return plan;
+}
+
+// Fast-path para expresiones simples dentro de request.security (evita recursión AST)
+function evalSimpleSecExpr(eNode, secBars) {
+  if (!eNode || !secBars || !secBars.length) return null;
+  const L = secBars.length;
+  const getSrc = (nd) => {
+    if (!nd || nd.t !== "id") return null;
+    const nm = nd.n, out = new Float64Array(L);
+    if (nm === "close") { for (let i = 0; i < L; i++) out[i] = secBars[i].close; return out; }
+    if (nm === "open") { for (let i = 0; i < L; i++) out[i] = secBars[i].open; return out; }
+    if (nm === "high") { for (let i = 0; i < L; i++) out[i] = secBars[i].high; return out; }
+    if (nm === "low") { for (let i = 0; i < L; i++) out[i] = secBars[i].low; return out; }
+    if (nm === "volume") { for (let i = 0; i < L; i++) out[i] = secBars[i].volume; return out; }
+    if (nm === "hl2") { for (let i = 0; i < L; i++) out[i] = (secBars[i].high + secBars[i].low) * 0.5; return out; }
+    if (nm === "hlc3") { for (let i = 0; i < L; i++) out[i] = (secBars[i].high + secBars[i].low + secBars[i].close) / 3; return out; }
+    if (nm === "ohlc4") { for (let i = 0; i < L; i++) out[i] = (secBars[i].open + secBars[i].high + secBars[i].low + secBars[i].close) * 0.25; return out; }
+    if (nm === "hlcc4") { for (let i = 0; i < L; i++) out[i] = (secBars[i].high + secBars[i].low + secBars[i].close * 2) * 0.25; return out; }
+    return null;
+  };
+  if (eNode.t === "id") return getSrc(eNode);
+  if (eNode.t === "call" && eNode.kw.length === 0) {
+    const fn = eNode.f.t === "id" ? eNode.f.n : (eNode.f.t === "mem" && eNode.f.o.t === "id" && eNode.f.o.n === "ta" ? eNode.f.p : "");
+    if (!fn) return null;
+    if (fn === "atr" && eNode.args.length <= 1) {
+      const len = eNode.args.length === 1 ? (eNode.args[0].t === "lit" ? +eNode.args[0].v : null) : 14;
+      if (len != null && Number.isFinite(len) && len >= 1) return mPineRma(mTr(secBars), len);
+      return null;
+    }
+    if (eNode.args.length === 2 && eNode.args[1].t === "lit" && typeof eNode.args[1].v === "number") {
+      const len = eNode.args[1].v;
+      if (!Number.isFinite(len) || len < 1) return null;
+      const src = getSrc(eNode.args[0]);
+      if (!src) return null;
+      if (fn === "rsi") return mPineRsi(src, len);
+      if (fn === "sma") return mSma(src, len);
+      if (fn === "ema") {
+        // Semilla SMA igual que ta.ema en Pine
+        const n = Math.max(1, Math.trunc(len)), out = new Array(L), al = 2 / (n + 1), ial = 1 - al;
+        let v = null, sum = 0, cnt = 0;
+        for (let i = 0; i < L; i++) {
+          const x = src[i];
+          if (!Number.isFinite(x)) { out[i] = null; continue; }
+          if (v === null) { sum += x; cnt++; if (cnt < n) { out[i] = null; continue; } v = sum / n; out[i] = v; }
+          else { v = x * al + v * ial; out[i] = v; }
+        }
+        return out;
+      }
+      if (fn === "rma") return mPineRma(src, len);
+    }
+  }
+  return null;
+}
+
 const _astCache = new Map();
 function getCachedAst(kind, code) {
   const k = kind + "|" + code;
   let v = _astCache.get(k);
   if (v) return v;
   v = kind === "js" ? parseJsProg(code) : parsePineProg(code);
+  if (kind === "pine") analyzePineProg(v);
   if (_astCache.size >= 80) _astCache.clear();
   _astCache.set(k, v);
   return v;
@@ -984,10 +1142,21 @@ function getCachedAst(kind, code) {
 function runScriptWorker(code, vals, arr, ctx = {}) {
   const _len = arr.length;
   if (!_len) return { plots: [], shapes: [], alertconds: [] };
-  const o = arr.map(b => b.open), h = arr.map(b => b.high), l = arr.map(b => b.low), c = arr.map(b => b.close), vol = arr.map(b => b.volume), tm = arr.map(b => b.time);
-  const hl2 = arr.map(b => (b.high + b.low) / 2), hlc3 = arr.map(b => (b.high + b.low + b.close) / 3);
-  const ohlc4 = arr.map(b => (b.open + b.high + b.low + b.close) / 4), hlcc4 = arr.map(b => (b.high + b.low + b.close * 2) / 4);
-  const tr = arr.map((b, i) => i ? Math.max(b.high - b.low, Math.abs(b.high - c[i - 1]), Math.abs(b.low - c[i - 1])) : b.high - b.low);
+  const o = new Float64Array(_len), h = new Float64Array(_len), l = new Float64Array(_len), c = new Float64Array(_len), vol = new Float64Array(_len), tm = new Float64Array(_len);
+  const hl2 = new Float64Array(_len), hlc3 = new Float64Array(_len), ohlc4 = new Float64Array(_len), hlcc4 = new Float64Array(_len), tr = new Float64Array(_len);
+  let prevC = arr[0].close;
+  for (let i = 0; i < _len; i++) {
+    const b = arr[i], bo = b.open, bh = b.high, bl = b.low, bc = b.close;
+    o[i] = bo; h[i] = bh; l[i] = bl; c[i] = bc; vol[i] = b.volume; tm[i] = b.time;
+    hl2[i] = (bh + bl) * 0.5; hlc3[i] = (bh + bl + bc) / 3;
+    ohlc4[i] = (bo + bh + bl + bc) * 0.25; hlcc4[i] = (bh + bl + bc * 2) * 0.25;
+    if (i === 0) tr[0] = bh - bl;
+    else {
+      const d1 = bh - bl, d2 = bh > prevC ? bh - prevC : prevC - bh, d3 = bl > prevC ? bl - prevC : prevC - bl;
+      tr[i] = d1 > d2 ? (d1 > d3 ? d1 : d3) : (d2 > d3 ? d2 : d3);
+    }
+    prevC = bc;
+  }
 
   if (!isPineCode(code)) {
     const plots = [], shapes = [], alertconds = [], ast = getCachedAst("js", code);
@@ -1078,14 +1247,16 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
 
   // ---- Runtime Pine Script AST ----
   const prog = getCachedAst("pine", code);
+  const plan = prog._plan || analyzePineProg(prog);
+  const needHist = plan.needHist, stSlots = plan.slots, nSt = plan.nSt;
   let _i = 0, meta = { name: "Script", overlay: false, timeframe: "", hasTf: false };
   const inputs = [], tfInps = new Set(), inpMap = new Map(), plotsMap = new Map(), shapesMap = new Map(), acMap = new Map(), secCache = new Map();
-  const rootCtx = { V: {}, S: new Map(), varInit: {}, key: "0" }, fnCtxs = new Map();
+  const rootCtx = { V: Object.create(null), S: new Array(nSt), varInit: Object.create(null), key: "0" }, fnCtxs = new Map();
   let curCtx = rootCtx, ctxPath = "0";
   const sym = ctx.sym || "", tf = ctx.tf || "1D", stepSec = TF_SEC[tf] || tfToSecWorker(tf, 86400);
   const __tfP = s => { s = String(s || "1D"); let m; if ((m = s.match(/^(\d+)m$/))) return m[1]; if ((m = s.match(/^(\d+)h$/))) return String(+m[1] * 60); if ((m = s.match(/^(\d*)D$/))) return m[1] && m[1] !== "1" ? m[1] + "D" : "D"; if ((m = s.match(/^(\d*)sem$/))) return m[1] && m[1] !== "1" ? m[1] + "W" : "W"; if ((m = s.match(/^(\d*)mes$/))) return m[1] && m[1] !== "1" ? m[1] + "M" : "M"; if ((m = s.match(/^(\d*)año$/))) return String((+(m[1] || 1)) * 12) + "M"; return s; };
   const tfP = __tfP(tf);
-  const getSt = (node, init) => { let v = curCtx.S.get(node); if (!v) { v = init(); curCtx.S.set(node, v); } return v; };
+  const getSt = (node, init) => { const sid = node._sid; if (sid !== undefined) { const arrS = curCtx.S; let v = arrS[sid]; if (v === undefined) { v = init(); arrS[sid] = v; } return v; } if (!curCtx.SM) curCtx.SM = new Map(); let v = curCtx.SM.get(node); if (v === undefined) { v = init(); curCtx.SM.set(node, v); } return v; };
   const __na = v => v == null || (typeof v === "number" && !Number.isFinite(v));
   const __tr = v => v !== false && v != null && v !== 0 && !Number.isNaN(v);
   const __add = (a, b) => typeof a === "string" || typeof b === "string" ? String(a ?? "") + String(b ?? "") : (__na(a) || __na(b) ? null : a + b);
@@ -1209,16 +1380,21 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
   const color = { aqua:"#00bcd4",black:"#000000",blue:"#2962ff",fuchsia:"#e040fb",gray:"#787b86",green:"#089981",lime:"#00e676",maroon:"#880e4f",navy:"#311b92",olive:"#808000",orange:"#ff9800",purple:"#9c27b0",red:"#f23645",silver:"#b2b5be",teal:"#00897b",white:"#ffffff",yellow:"#fdd835", new: (col) => col, rgb: () => "#4aa8ff", from_gradient: (v, lo, hi, c1, c2) => v > (lo + hi) / 2 ? c2 : c1 };
   const builtins = { open: o, high: h, low: l, close: c, volume: vol, hl2, hlc3, ohlc4, hlcc4, tr };
   const input = defFn((nd, defval, title, type, _1, _2, _3, _4, _5, kw = {}) => {
+    const st = getSt(nd, () => null);
+    if (st) return st.srcArr ? st.srcArr[_i] : st.val;
     const isSrc = defval && typeof defval === "object" && defval.__src, def = isSrc ? defval.__src : defval;
-    let label = inpMap.get(nd);
-    if (!label) {
-      const base = title || kw.__fb || ("Parámetro " + (inputs.length + 1)); label = base;
-      let k = 2; while (inputs.includes(label)) label = `${base} (${k++})`;
-      inpMap.set(nd, label); inputs.push(label);
-      if (type === "timeframe" || type === "resolution" || (typeof type === "function" && type === input.timeframe)) tfInps.add(label);
-    }
+    const base = title || kw.__fb || ("Parámetro " + (inputs.length + 1)); let label = base;
+    let k = 2; while (inputs.includes(label)) label = `${base} (${k++})`;
+    inpMap.set(nd, label); inputs.push(label);
+    if (type === "timeframe" || type === "resolution" || (typeof type === "function" && type === input.timeframe)) tfInps.add(label);
     const chosen = vals && label in vals ? vals[label] : def;
-    if (isSrc || type === "source") return builtins[chosen] ? builtins[chosen][_i] : c[_i];
+    const sid = nd._sid;
+    if (isSrc || type === "source") {
+      const sa = builtins[chosen] || c;
+      if (sid !== undefined) curCtx.S[sid] = { srcArr: sa };
+      return sa[_i];
+    }
+    if (sid !== undefined) curCtx.S[sid] = { val: chosen };
     return chosen;
   }, ["defval","title","type","minval","maxval","step","options","tooltip"], null, true, true);
   input.int = defFn((nd, d, t, _1, _2, _3, _4, _5, kw = {}) => input(nd, d, t, "int", 0, 0, 0, null, "", kw), ["defval","title","minval","maxval","step","options","tooltip"], null, true, true);
@@ -1289,9 +1465,14 @@ function runScriptWorker(code, vals, arr, ctx = {}) {
               secBars = getHtfBarsWorker(arr, (isHa && (!t || t === tfP || targetTfKey === tf)) ? tf : t, isHa);
             }
             if (secBars && secBars.length) {
-              const secOut = new Array(secBars.length).fill(null);
-              runScriptWorker(code, vals, secBars, { sym: targetSym, tf: targetTfKey || tf, _inSec: true, _secPath: myPath, _cap: secOut, allowAutoTf: false, _needMtf: ctx._needMtf });
-              ent = { mapped: mapMtfSeriesWorker(arr, secBars, secOut, tf, targetTfKey || (t || tf)) };
+              const fast = evalSimpleSecExpr(nd?.args?.[2], secBars);
+              if (fast) {
+                ent = { mapped: mapMtfSeriesWorker(arr, secBars, fast, tf, targetTfKey || (t || tf)) };
+              } else {
+                const secOut = new Array(secBars.length).fill(null);
+                runScriptWorker(code, vals, secBars, { sym: targetSym, tf: targetTfKey || tf, _inSec: true, _secPath: myPath, _cap: secOut, allowAutoTf: false, _needMtf: ctx._needMtf });
+                ent = { mapped: mapMtfSeriesWorker(arr, secBars, secOut, tf, targetTfKey || (t || tf)) };
+              }
             } else {
               ent = { mapped: new Array(_len).fill(null) };
             }
@@ -1336,8 +1517,9 @@ const __ax = (a, k) => k < 0 ? a.length + k : k;
     abs: math.abs, max: math.max, min: math.min, avg: math.avg, sum: ta_sum, pow: math.pow, sqrt: math.sqrt, round: math.round, floor: math.floor, ceil: math.ceil
   };
 
-  const setV = (name, val) => { (curCtx.V[name] || (curCtx.V[name] = new Array(_len).fill(null)))[_i] = val; };
+  const setV = (name, val, hist) => { if (hist === false) return; if (hist === undefined && !needHist.has(name)) return; (curCtx.V[name] || (curCtx.V[name] = new Array(_len).fill(null)))[_i] = val; };
   const getV = (name, off) => { const arr = curCtx.V[name] || rootCtx.V[name]; if (!arr || off == null) return null; const k = _i - Math.trunc(off); return k >= 0 && k < _len ? arr[k] : null; };
+  const fnCache = new Array(nSt);
   const evP = (n, sc) => {
     if (!n) return null;
     switch (n.t) {
@@ -1399,26 +1581,52 @@ const __ax = (a, k) => k < 0 ? a.length + k : k;
       }
       case "call": {
         const args = n.args, na = args.length, nkw = n.kw.length;
-        const uf = n.f.t === "id" ? prog.fns.get(n.f.n) : null;
-        if (uf) {
-          const prevCtx = curCtx, prevPath = ctxPath, nk = ctxPath + ":" + n.sid;
-          let nc = fnCtxs.get(nk); if (!nc) { nc = { V: {}, S: new Map(), varInit: {}, key: nk }; fnCtxs.set(nk, nc); }
-          curCtx = nc; ctxPath = nk;
-          try {
-            const ns = Object.create(sc), posA = na ? new Array(na) : [];
-            for (let k = 0; k < na; k++) posA[k] = evP(args[k], sc);
-            const kwM = nkw ? {} : null;
-            if (kwM) for (let k = 0; k < nkw; k++) kwM[n.kw[k][0]] = evP(n.kw[k][1], sc);
-            const ps = uf.params;
-            for (let k = 0; k < ps.length; k++) {
-              const p = ps[k];
-              ns[p.name] = (kwM && p.name in kwM) ? kwM[p.name] : (posA[k] !== undefined ? posA[k] : (p.def ? evP(p.def, ns) : undefined));
-            }
-            const r = exBlock(uf.body, ns, true); return r?.v ?? null;
-          } finally { curCtx = prevCtx; ctxPath = prevPath; }
+        const csid = n._sid;
+        let fn = csid !== undefined ? fnCache[csid] : undefined;
+        if (fn === undefined) {
+          const uf = n.f.t === "id" ? prog.fns.get(n.f.n) : null;
+          if (uf) {
+            const prevCtx = curCtx, prevPath = ctxPath, nk = ctxPath + ":" + n.sid;
+            let nc = fnCtxs.get(nk); if (!nc) { nc = { V: Object.create(null), S: new Array(nSt), varInit: Object.create(null), key: nk }; fnCtxs.set(nk, nc); }
+            curCtx = nc; ctxPath = nk;
+            try {
+              const ns = Object.create(sc), posA = na ? new Array(na) : [];
+              for (let k = 0; k < na; k++) posA[k] = evP(args[k], sc);
+              const kwM = nkw ? {} : null;
+              if (kwM) for (let k = 0; k < nkw; k++) kwM[n.kw[k][0]] = evP(n.kw[k][1], sc);
+              const ps = uf.params;
+              for (let k = 0; k < ps.length; k++) {
+                const p = ps[k];
+                ns[p.name] = (kwM && p.name in kwM) ? kwM[p.name] : (posA[k] !== undefined ? posA[k] : (p.def ? evP(p.def, ns) : undefined));
+              }
+              const r = exBlock(uf.body, ns, true); return r?.v ?? null;
+            } finally { curCtx = prevCtx; ctxPath = prevPath; }
+          }
+          fn = evP(n.f, sc);
+          if (csid !== undefined && (n.f.t === "id" || (n.f.t === "mem" && n.f.o.t === "id" && n.f.o.n in env))) fnCache[csid] = fn;
         }
-        const fn = evP(n.f, sc);
         if (typeof fn !== "function") return null;
+        // Short-circuit request.security: no evaluar expr (args[2]) en cada vela si ya está mapeada o es MTF
+        if (fn === requestObj.security && !ctx._inSec && na >= 3 && nkw === 0) {
+          const cachedSec = csid !== undefined ? curCtx.S[csid] : undefined;
+          if (cachedSec && cachedSec.mapped) return cachedSec.mapped[_i];
+          const s0 = evP(args[0], sc), t0 = evP(args[1], sc);
+          const isHa = !!(s0 && s0.__ha), sameSym = !s0 || isHa || s0 === sym || s0 === "syminfo.tickerid" || s0 === "syminfo.ticker";
+          const targetTfKey = pineTfToKey(t0), wantTf = !!(targetTfKey && targetTfKey !== tf);
+          const wantCustomHtf = !targetTfKey && typeof t0 === "string" && t0 && t0 !== tfP && tfToSecWorker(t0, stepSec) > stepSec;
+          if (wantTf || wantCustomHtf || isHa) {
+            const val = requestObj.security(n, s0, t0, null, undefined, undefined);
+            if (csid !== undefined) {
+              const myPath = ctxPath + ":" + (n.sid || "");
+              const secKey = myPath + "|" + (t0 || "") + "|" + (isHa ? 1 : 0) + "|0|" + (sameSym ? "" : String(s0));
+              const ent = secCache.get(secKey);
+              if (ent && ent.mapped) curCtx.S[csid] = ent;
+            }
+            return val;
+          }
+          const e0 = evP(args[2], sc);
+          return (isHa && e0 === c[_i]) ? ohlc4[_i] : e0;
+        }
         // Ruta rápida sin crear array para llamadas comunes de 0 a 3 argumentos
         if (nkw === 0 && !n.fb && !fn.__kw) {
           if (na === 0) return fn.__node ? fn(n) : fn();
@@ -1460,7 +1668,7 @@ const __ax = (a, k) => k < 0 ? a.length + k : k;
           const rv = (st.rhs.t === "if" || st.rhs.t === "switch") ? exBlock([st.rhs], sc, true).v : evP(st.rhs, sc);
           v = st.op === "=" || st.op === ":=" ? rv : st.op === "+=" ? __add(sc[st.name], rv) : st.op === "-=" ? __sub(sc[st.name], rv) : st.op === "*=" ? __mul(sc[st.name], rv) : st.op === "/=" ? __div(sc[st.name], rv) : __mod(sc[st.name], rv);
         }
-        sc[st.name] = v; setV(st.name, v); lastV = v; continue;
+        sc[st.name] = v; setV(st.name, v, st._hist); lastV = v; continue;
       }
       if (st.t === "tassign") {
         const key = "__tup_" + st.vars.join("_");
@@ -1488,7 +1696,10 @@ const __ax = (a, k) => k < 0 ? a.length + k : k;
       }
       if (st.t === "forr") {
         const a = evP(st.from, sc), b = evP(st.to, sc), sp = st.step ? ((a <= b ? 1 : -1) * Math.abs(evP(st.step, sc))) : (a <= b ? 1 : -1);
-        for (let x = a; sp >= 0 ? x <= b : x >= b; x += sp) { sc[st.v] = x; const r = exBlock(st.body, sc, false); if (r.ctrl === "break") break; }
+        if (sp !== 0 && Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(sp)) {
+          let g = 0;
+          for (let x = a; (sp >= 0 ? x <= b : x >= b) && g++ < 2000; x += sp) { sc[st.v] = x; const r = exBlock(st.body, sc, false); if (r.ctrl === "break") break; }
+        }
         continue;
       }
       if (st.t === "forin") {
@@ -1920,7 +2131,7 @@ function runFastRev3Worker(vals, arr, ctx = {}) {
 // Caché de máximo periodo en scripts propios para evitar matchAll repetido
 const _barsForCache = new Map();
 // Las medias largas (EMA, RMA) necesitan bastante más historial que su periodo para coincidir con la app
-const LONG_MAX = 1000;
+const LONG_MAX = 1000, CUSTOM_MAX_BARS = 400;
 function barsFor(ref, scripts) {
   if (!ref || ref.sid === "sr" || (ref.type !== "plot" && ref.type !== "signal")) return 300;
   let maxP = 0;
@@ -1929,21 +2140,24 @@ function barsFor(ref, scripts) {
       if (typeof v === "number" && v <= LONG_MAX && v > maxP) maxP = v;
     }
   }
-  if (!BUILTIN_CODES[ref.sid]) {
+  const isCustom = !BUILTIN_CODES[ref.sid];
+  if (isCustom) {
     const code = scripts.get(ref.sid)?.code || "";
     if (code) {
       let cp = _barsForCache.get(code);
       if (cp === undefined) {
         cp = 0;
-        for (const m of code.matchAll(/(?<![#\w.])\d{2,4}(?![\w.])/g)) {
+        const clean = code.replace(/\/\/.*$/gm, "").replace(/max_bars_back\s*=\s*\d+/gi, "");
+        for (const m of clean.matchAll(/(?<![#\w.])\d{2,4}(?![\w.])/g)) {
           const n = +m[0];
-          if (n <= LONG_MAX && n > cp) cp = n;
+          if (n <= CUSTOM_MAX_BARS && n > cp) cp = n;
         }
         if (_barsForCache.size >= 100) _barsForCache.clear();
         _barsForCache.set(code, cp);
       }
       if (cp > maxP) maxP = cp;
     }
+    return Math.min(CUSTOM_MAX_BARS, Math.max(300, maxP * 6));
   }
   return Math.min(LONG_MAX, Math.max(300, maxP * 6));
 }
@@ -2047,8 +2261,8 @@ function runFastBuiltinWorker(sid, vals, arr, ctx = {}) {
 }
 
 // Cada pasada tiene su propio límite de CPU: lotes acotados sin escribir en KV
-const HEAVY_PER_RUN = 2, LIGHT_PER_RUN = 6;
-const isHeavy = (g, scripts) => g.list.some(a => (a.conds || []).some(c => [c.left, c.right].some(r => r && (r.sid === "sr" || barsFor(r, scripts) > 300))));
+const HEAVY_PER_RUN = 1, LIGHT_PER_RUN = 3;
+const isHeavy = (g, scripts) => g.list.some(a => (a.conds || []).some(c => [c.left, c.right].some(r => r && (r.sid === "sr" || (r.sid && !BUILTIN_CODES[r.sid]) || barsFor(r, scripts) > 300))));
 function groupsThisRun(groups, scripts, slot) {
   if (slot == null) return groups; // prueba manual: se revisan todas
   const light = [], heavy = [];
@@ -2260,7 +2474,9 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
   const only = onlyKvKey || (env.SYNC_KEY ? await hashKey("sync:", "pm-sync:" + env.SYNC_KEY.trim()) : null);
   const keyNames = only ? [only] : await cronKeys(env);
   for (const name of keyNames) {
-    const raw = await env.SYNC_KV.get(name); if (!raw) continue;
+    let raw = null;
+    try { raw = await env.SYNC_KV.get(name); } catch (e) { diag.errors.push("KV get: " + (e?.message || e)); continue; }
+    if (!raw) continue;
     let data; try { data = JSON.parse(raw); } catch { continue; }
     diag.keys++;
     const cfg = data.pushCfg || {};
@@ -2332,6 +2548,7 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
     const scriptsById = new Map((Array.isArray(data.scripts) ? data.scripts : []).map(s => [s.id, s]));
     const groups = new Map();
     for (const a of activeI) {
+      if (!a || !a.sym || !a.tf) continue;
       const k = a.sym + "|" + a.tf;
       if (!groups.has(k)) groups.set(k, { sym: a.sym, tf: a.tf, list: [] });
       groups.get(k).list.push(a);
@@ -2397,6 +2614,20 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
             const use5m = !(r.vals && "Afinar entrada con RSI 5m (confirma momentum micro)" in r.vals) || !!r.vals["Afinar entrada con RSI 5m (confirma momentum micro)"];
             if (use5m && g.tf !== "5m") await loadMtfKey("5m");
           }
+          if (!BUILTIN_CODES[r.sid]) {
+            const scCode = scriptsById.get(r.sid)?.code || "";
+            if (scCode) {
+              for (const m of scCode.matchAll(/request\.security\s*\([^,]+,\s*["']([^"']+)["']/g)) {
+                const tk = pineTfToKey(m[1]);
+                if (tk && tk !== g.tf) await loadMtfKey(tk);
+              }
+              const mTf = scCode.match(/timeframe\s*=\s*["']([^"']+)["']/);
+              if (mTf) {
+                const tk = pineTfToKey(mTf[1]);
+                if (tk && tk !== g.tf) await loadMtfKey(tk);
+              }
+            }
+          }
           if (!r.vals) continue;
           for (const v of Object.values(r.vals)) {
             if (typeof v !== "string") continue;
@@ -2426,7 +2657,8 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
               } catch (e) { err = e.message; }
               continue;
             }
-            const bars = barsFor(r, scriptsById) > 300 ? longArr : arr;
+            const needBars = barsFor(r, scriptsById);
+            const bars = needBars > 300 ? (longArr.length > needBars ? longArr.slice(-needBars) : longArr) : arr;
             if (BUILTIN_CODES[r.sid]) {
               try {
                 const needMtf = new Set();
@@ -2714,5 +2946,7 @@ export default {
       return Response.json({ ok: false, error: e?.message || String(e) }, { status: 500, headers: cors });
     }
   },
-  async scheduled(event, env) { await runAlertsCheck(env, null, cronSlot(event)); }
+  async scheduled(event, env) {
+    try { await runAlertsCheck(env, null, cronSlot(event)); } catch (e) { try { console.error("scheduled:", e?.message || e); } catch {} }
+  }
 };
