@@ -1,4 +1,4 @@
-const WORKER_VER = 10;
+const WORKER_VER = 11;
 const YH_SYM = { "XAU/USD": "GC=F", "XAG/USD": "SI=F" };
 const toYahooSym = (s) => YH_SYM[s] || (/^[A-Z0-9]+\/[A-Z0-9]+$/i.test(s) ? s.replace("/", "") + "=X" : s);
 const EX_PREF = [["bf","BF:"],["byp","BYBITP:"],["by","BYBIT:"],["okxp","OKXP:"],["okx","OKX:"],["hl","HL:"],["bgp","BITGETP:"],["bg","BITGET:"],["der","DERIBIT:"]];
@@ -191,16 +191,82 @@ function parseSymEx(s, srcHint) {
 const toDashPair = (pair) => pair.endsWith("USDT") ? pair.slice(0, -4) + "-USDT" : (pair.endsWith("USDC") ? pair.slice(0, -4) + "-USDC" : pair);
 const okxInst = (pair, perp) => { const p = toDashPair(pair); return perp ? p + "-SWAP" : p; };
 
-async function fetchJsonTry(urls, init) {
+// Pausa temporal por host cuando un datacenter de Cloudflare devuelve 403/451 (bloqueo geo/WAF) o 429 (rate limit)
+const HOST_BLOCK_UNTIL = new Map();
+const blockHost = (host, status) => {
+  const ttl = status === 429 ? 60000 : 300000; // 1 min para 429, 5 min para 403/451
+  if (HOST_BLOCK_UNTIL.size >= 50) {
+    const now = Date.now();
+    for (const [k, v] of HOST_BLOCK_UNTIL) if (v.until <= now) HOST_BLOCK_UNTIL.delete(k);
+  }
+  HOST_BLOCK_UNTIL.set(host, { until: Date.now() + ttl, status });
+};
+
+async function fetchJsonTry(urls, init, logMeta) {
   let lastErr = "sin respuesta";
+  const now = Date.now();
   for (const u of urls) {
+    let host = u;
+    try { host = new URL(u).host; } catch {}
+    const blk = HOST_BLOCK_UNTIL.get(host);
+    if (blk) {
+      if (blk.until > now) {
+        lastErr = `HTTP ${blk.status} (${host}, en pausa)`;
+        if (logMeta?.log?.skipHost) logMeta.log.skipHost(host, blk.status);
+        continue;
+      }
+      HOST_BLOCK_UNTIL.delete(host);
+    }
     try {
       const r = await fetch(u, init);
-      if (!r.ok) { lastErr = `HTTP ${r.status} (${new URL(u).host})`; continue; }
-      return await r.json();
-    } catch (e) { lastErr = e.message || "error de red"; }
+      if (!r.ok) {
+        lastErr = `HTTP ${r.status} (${host})`;
+        if (r.status === 403 || r.status === 451 || r.status === 429) blockHost(host, r.status);
+        if (logMeta?.log) logMeta.log.err(logMeta.kind || "api", logMeta.sym || "", host, lastErr);
+        continue;
+      }
+      const data = await r.json();
+      if (logMeta) logMeta.host = host;
+      return data;
+    } catch (e) {
+      lastErr = e.message || "error de red";
+      if (logMeta?.log) logMeta.log.err(logMeta.kind || "api", logMeta.sym || "", host, lastErr);
+    }
   }
   throw new Error(lastErr);
+}
+
+function mkCronLog(slot, diag) {
+  const t0 = Date.now(), mode = slot != null ? `cron#${slot}` : "manual";
+  let okN = 0, errN = 0;
+  const skippedHosts = new Set();
+  const push = (row) => { if (diag?.fetches && diag.fetches.length < 60) diag.fetches.push(row); };
+  return {
+    info: (msg) => { try { console.log(`[${mode}] ${msg}`); } catch {} },
+    skipHost: (host, status) => {
+      if (skippedHosts.has(host)) return;
+      skippedHosts.add(host);
+      try { console.log(`[${mode}] SKIP ${host} (HTTP ${status} en pausa)`); } catch {}
+    },
+    ok: (kind, sym, api, detail = "") => {
+      okN++;
+      push({ k: kind, s: sym, api, ok: true, d: detail });
+      try { console.log(`[${mode}] OK ${kind} ${sym} via ${api}${detail ? " (" + detail + ")" : ""}`); } catch {}
+    },
+    err: (kind, sym, api, err) => {
+      errN++;
+      const msg = String(err?.message || err || "error");
+      push({ k: kind, s: sym, api, ok: false, e: msg });
+      try { console.warn(`[${mode}] ERR ${kind} ${sym} via ${api}: ${msg}`); } catch {}
+    },
+    end: (sub, trig, diagErrs) => {
+      const ms = Date.now() - t0;
+      try {
+        console.log(`[${mode}] END ms=${ms} sub=${sub} ok=${okN} err=${errN} triggered=${trig}`);
+        if (diagErrs?.length) console.error(`[${mode}] ERRORS(${diagErrs.length}): ${diagErrs.slice(0, 8).join(" | ")}`);
+      } catch {}
+    }
+  };
 }
 
 async function sendPush(cfg, title, message) {
@@ -225,6 +291,7 @@ const HL_IV = { "1m":"1m","5m":"5m","15m":"15m","30m":"30m","1h":"1h","4h":"4h",
 const BG_S_IV = { "1m":"1min","5m":"5min","15m":"15min","30m":"30min","1h":"1h","4h":"4h","1D":"1day","1sem":"1week","1mes":"1M","3mes":"1M","1año":"1M" };
 const BG_M_IV = { "1m":"1m","5m":"5m","15m":"15m","30m":"30m","1h":"1H","4h":"4H","1D":"1Dutc","1sem":"1Wutc","1mes":"1Mutc","3mes":"1Mutc","1año":"1Mutc" };
 const KC_IV = { "1m":"1min","5m":"5min","15m":"15min","30m":"30min","1h":"1hour","4h":"4hour","1D":"1day","1sem":"1week","1mes":"1month","3mes":"1month","1año":"1month" };
+const MX_IV = { "1m":"1m","5m":"5m","15m":"15m","30m":"30m","1h":"60m","4h":"4h","1D":"1d","1sem":"1W","1mes":"1M","3mes":"1M","1año":"1M" };
 const DER_IV = { "1m":"1","5m":"5","15m":"15","30m":"30","1h":"60","4h":"240","1D":"1D","1sem":"1D","1mes":"1D","3mes":"1D","1año":"1D" };
 const TF_LABEL = { "1sem":"1S","1mes":"1M","3mes":"3M","1año":"1A" };
 const tfLabel = (t) => !t || t === "Gráfico" ? "" : (TF_LABEL[t] || t);
@@ -404,18 +471,20 @@ function aggBars(d, m) {
   return o;
 }
 
-async function fetchSpotPricesBatch(syms, ltp, diag) {
+async function fetchSpotPricesBatch(syms, ltp, diag, log) {
   const errs = {};
   const addErr = (s, tag, e) => { (errs[s] = errs[s] || []).push(`${tag}:${e?.message || e}`); };
   if (syms.length > 1) {
     const qSym = encodeURIComponent(JSON.stringify(syms.slice(0, 50)));
+    const lm = { log, kind: "price-batch", sym: syms.slice(0, 12).join(",") + (syms.length > 12 ? `+${syms.length - 12}` : "") };
     try {
       const j = await fetchJsonTry([
-        `https://data-api.binance.vision/api/v3/ticker/price?symbols=${qSym}`,
-        `https://api.binance.com/api/v3/ticker/price?symbols=${qSym}`
-      ], { headers: UA });
+        `https://api.binance.us/api/v3/ticker/price?symbols=${qSym}`
+      ], { headers: UA }, lm);
       if (Array.isArray(j) && j.length) {
-        j.forEach(x => { if (!Number.isNaN(+x.price)) { ltp[x.symbol] = +x.price; diag.prices[x.symbol] = +x.price; } });
+        let got = 0;
+        j.forEach(x => { if (!Number.isNaN(+x.price)) { ltp[x.symbol] = +x.price; diag.prices[x.symbol] = +x.price; got++; } });
+        if (log) log.ok("price-batch", lm.sym, lm.host || "api.binance.us", `${got}/${syms.length}`);
         if (syms.every(s => ltp[s] != null)) return;
       }
     } catch {}
@@ -423,38 +492,45 @@ async function fetchSpotPricesBatch(syms, ltp, diag) {
   for (const s of syms) {
     if (ltp[s] != null) continue;
     try {
-      const qS = encodeURIComponent(s);
+      const qS = encodeURIComponent(s), lm = { log, kind: "price", sym: s };
       const j = await fetchJsonTry([
-        `https://data-api.binance.vision/api/v3/ticker/price?symbol=${qS}`,
-        `https://api.binance.com/api/v3/ticker/price?symbol=${qS}`
-      ], { headers: UA });
-      if (j?.price != null && !Number.isNaN(+j.price)) { ltp[s] = +j.price; diag.prices[s] = +j.price; continue; }
+        `https://api.binance.us/api/v3/ticker/price?symbol=${qS}`
+      ], { headers: UA }, lm);
+      if (j?.price != null && !Number.isNaN(+j.price)) { ltp[s] = +j.price; diag.prices[s] = +j.price; if (log) log.ok("price", s, lm.host || "api.binance.us", String(+j.price)); continue; }
     } catch (e) { addErr(s, "bn", e); }
     try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/tickers?category=spot&symbol=${encodeURIComponent(s)}`], { headers: UA });
+      const lm = { log, kind: "price", sym: s }, qS = encodeURIComponent(s);
+      const j = await fetchJsonTry([
+        `https://api.bybit.com/v5/market/tickers?category=spot&symbol=${qS}`,
+        `https://api.bytick.com/v5/market/tickers?category=spot&symbol=${qS}`
+      ], { headers: UA }, lm);
       const lp = j?.result?.list?.[0]?.lastPrice;
-      if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; continue; }
+      if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; if (log) log.ok("price", s, lm.host || "bybit", String(+lp)); continue; }
     } catch (e) { addErr(s, "by", e); }
     try {
-      const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(toDashPair(s))}`], { headers: UA });
+      const lm = { log, kind: "price", sym: s };
+      const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(toDashPair(s))}`], { headers: UA }, lm);
       const lp = j?.data?.[0]?.last;
-      if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; continue; }
+      if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; if (log) log.ok("price", s, lm.host || "okx", String(+lp)); continue; }
     } catch (e) { addErr(s, "okx", e); }
     try {
-      const j = await fetchJsonTry([`https://api.bitget.com/api/v2/spot/market/tickers?symbol=${encodeURIComponent(s)}`], { headers: UA });
+      const lm = { log, kind: "price", sym: s };
+      const j = await fetchJsonTry([`https://api.bitget.com/api/v2/spot/market/tickers?symbol=${encodeURIComponent(s)}`], { headers: UA }, lm);
       const lp = j?.data?.[0]?.lastPr;
-      if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; continue; }
+      if (lp != null && !Number.isNaN(+lp)) { ltp[s] = +lp; diag.prices[s] = +lp; if (log) log.ok("price", s, lm.host || "bitget", String(+lp)); continue; }
     } catch (e) { addErr(s, "bg", e); }
     try {
-      const j = await fetchJsonTry([`https://api.mexc.com/api/v3/ticker/price?symbol=${encodeURIComponent(s)}`], { headers: UA });
-      if (j?.price != null && !Number.isNaN(+j.price)) { ltp[s] = +j.price; diag.prices[s] = +j.price; continue; }
+      const lm = { log, kind: "price", sym: s };
+      const j = await fetchJsonTry([`https://api.mexc.com/api/v3/ticker/price?symbol=${encodeURIComponent(s)}`], { headers: UA }, lm);
+      if (j?.price != null && !Number.isNaN(+j.price)) { ltp[s] = +j.price; diag.prices[s] = +j.price; if (log) log.ok("price", s, lm.host || "mexc", String(+j.price)); continue; }
     } catch (e) { addErr(s, "mx", e); }
     try {
-      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=${encodeURIComponent(toDashPair(s))}`], { headers: UA });
-      if (j?.data?.price != null && !Number.isNaN(+j.data.price)) { ltp[s] = +j.data.price; diag.prices[s] = +j.data.price; continue; }
+      const lm = { log, kind: "price", sym: s };
+      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=${encodeURIComponent(toDashPair(s))}`], { headers: UA }, lm);
+      if (j?.data?.price != null && !Number.isNaN(+j.data.price)) { ltp[s] = +j.data.price; diag.prices[s] = +j.data.price; if (log) log.ok("price", s, lm.host || "kucoin", String(+j.data.price)); continue; }
     } catch (e) { addErr(s, "kc", e); }
     try {
-      const bars = await fetchBarsWorker(s, "1m", 2);
+      const bars = await fetchBarsWorker(s, "1m", 2, log, "price-bars");
       const last = bars.length ? bars[bars.length - 1].close : null;
       if (last != null && Number.isFinite(last)) { ltp[s] = last; diag.prices[s] = last; continue; }
     } catch (e) { addErr(s, "bars", e); }
@@ -462,122 +538,179 @@ async function fetchSpotPricesBatch(syms, ltp, diag) {
   }
 }
 
-async function fetchSinglePrice(s, src) {
+async function fetchSinglePrice(s, src, log) {
   const p = parseSymEx(s, src);
   if (p.ex === "t") {
-    const ys = encodeURIComponent(toYahooSym(s));
+    const ys = encodeURIComponent(toYahooSym(s)), lm = { log, kind: "price", sym: s };
     const j = await fetchJsonTry([
       `https://query1.finance.yahoo.com/v8/finance/chart/${ys}?interval=1d&range=1d`,
       `https://query2.finance.yahoo.com/v8/finance/chart/${ys}?interval=1d&range=1d`
-    ], { headers: UA });
+    ], { headers: UA }, lm);
     const px = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    if (px != null && log) log.ok("price", s, lm.host || "yahoo", String(+px));
     return px != null ? +px : null;
   }
   if (p.ex === "bf") {
     const qP = encodeURIComponent(p.pair);
-    try { const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/ticker/price?symbol=${qP}`], { headers: UA }); if (j?.price != null) return +j.price; } catch {}
-    try { const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, true))}`], { headers: UA }); if (j?.data?.[0]?.last != null) return +j.data[0].last; } catch {}
-    const j = await fetchJsonTry([`https://api.bitget.com/api/v2/mix/market/ticker?symbol=${qP}&productType=USDT-FUTURES`], { headers: UA });
-    return j?.data?.[0]?.lastPr != null ? +j.data[0].lastPr : null;
+    try { const lm = { log, kind: "price", sym: s }; const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/ticker/price?symbol=${qP}`], { headers: UA }, lm); if (j?.price != null) { if (log) log.ok("price", s, lm.host || "fapi.binance.com", String(+j.price)); return +j.price; } } catch {}
+    try { const lm = { log, kind: "price", sym: s }; const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, true))}`], { headers: UA }, lm); if (j?.data?.[0]?.last != null) { if (log) log.ok("price", s, lm.host || "okx", String(+j.data[0].last)); return +j.data[0].last; } } catch {}
+    const lm = { log, kind: "price", sym: s };
+    const j = await fetchJsonTry([`https://api.bitget.com/api/v2/mix/market/ticker?symbol=${qP}&productType=USDT-FUTURES`], { headers: UA }, lm);
+    const lp = j?.data?.[0]?.lastPr;
+    if (lp != null && log) log.ok("price", s, lm.host || "bitget", String(+lp));
+    return lp != null ? +lp : null;
   }
   if (p.ex === "by" || p.ex === "byp") {
-    try { const j = await fetchJsonTry([`https://api.bybit.com/v5/market/tickers?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${encodeURIComponent(p.pair)}`], { headers: UA }); if (j?.result?.list?.[0]?.lastPrice != null) return +j.result.list[0].lastPrice; } catch {}
-    const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, p.ex === "byp"))}`], { headers: UA });
-    return j?.data?.[0]?.last != null ? +j.data[0].last : null;
+    const cat = p.ex === "byp" ? "linear" : "spot", qP = encodeURIComponent(p.pair);
+    try { const lm = { log, kind: "price", sym: s }; const j = await fetchJsonTry([`https://api.bybit.com/v5/market/tickers?category=${cat}&symbol=${qP}`, `https://api.bytick.com/v5/market/tickers?category=${cat}&symbol=${qP}`], { headers: UA }, lm); if (j?.result?.list?.[0]?.lastPrice != null) { if (log) log.ok("price", s, lm.host || "bybit", String(+j.result.list[0].lastPrice)); return +j.result.list[0].lastPrice; } } catch {}
+    const lm = { log, kind: "price", sym: s };
+    const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, p.ex === "byp"))}`], { headers: UA }, lm);
+    const lp = j?.data?.[0]?.last;
+    if (lp != null && log) log.ok("price", s, lm.host || "okx", String(+lp));
+    return lp != null ? +lp : null;
   }
   if (p.ex === "okx" || p.ex === "okxp") {
-    const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, p.ex === "okxp"))}`], { headers: UA });
-    return j?.data?.[0]?.last != null ? +j.data[0].last : null;
+    const lm = { log, kind: "price", sym: s };
+    const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxInst(p.pair, p.ex === "okxp"))}`], { headers: UA }, lm);
+    const lp = j?.data?.[0]?.last;
+    if (lp != null && log) log.ok("price", s, lm.host || "okx", String(+lp));
+    return lp != null ? +lp : null;
   }
   if (p.ex === "bg" || p.ex === "bgp") {
-    const qP = encodeURIComponent(p.pair);
+    const qP = encodeURIComponent(p.pair), lm = { log, kind: "price", sym: s };
     const u = p.ex === "bgp" ? `https://api.bitget.com/api/v2/mix/market/ticker?symbol=${qP}&productType=USDT-FUTURES` : `https://api.bitget.com/api/v2/spot/market/tickers?symbol=${qP}`;
-    const j = await fetchJsonTry([u], { headers: UA });
-    return j?.data?.[0]?.lastPr != null ? +j.data[0].lastPr : null;
+    const j = await fetchJsonTry([u], { headers: UA }, lm);
+    const lp = j?.data?.[0]?.lastPr;
+    if (lp != null && log) log.ok("price", s, lm.host || "bitget", String(+lp));
+    return lp != null ? +lp : null;
   }
   if (p.ex === "der") {
-    const inst = (p.coin === "BTC" || p.coin === "ETH") ? p.coin + "-PERPETUAL" : p.coin + "_USDC-PERPETUAL";
-    const j = await fetchJsonTry([`https://www.deribit.com/api/v2/public/ticker?instrument_name=${encodeURIComponent(inst)}`], { headers: UA });
-    return j?.result?.last_price != null ? +j.result.last_price : null;
+    const inst = (p.coin === "BTC" || p.coin === "ETH") ? p.coin + "-PERPETUAL" : p.coin + "_USDC-PERPETUAL", lm = { log, kind: "price", sym: s };
+    const j = await fetchJsonTry([`https://www.deribit.com/api/v2/public/ticker?instrument_name=${encodeURIComponent(inst)}`], { headers: UA }, lm);
+    const lp = j?.result?.last_price;
+    if (lp != null && log) log.ok("price", s, lm.host || "deribit", String(+lp));
+    return lp != null ? +lp : null;
   }
   return null;
 }
 
-async function fetchOkxBars(pair, perp, tfKey, lim) {
-  const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst(pair, perp))}&bar=${OKX_IV[tfKey] || "1D"}&limit=${Math.min(300, lim)}`], { headers: UA });
+async function fetchOkxBars(pair, perp, tfKey, lim, log, symLabel, kind = "bars") {
+  const lm = { log, kind, sym: symLabel || pair };
+  const j = await fetchJsonTry([`https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst(pair, perp))}&bar=${OKX_IV[tfKey] || "1D"}&limit=${Math.min(300, lim)}`], { headers: UA }, lm);
   if (j?.code !== "0" || !Array.isArray(j.data)) throw new Error(j?.msg || "OKX sin velas");
   return j.data.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
 }
-async function fetchBitgetBars(pair, perp, tfKey, lim) {
+async function fetchBitgetBars(pair, perp, tfKey, lim, log, symLabel, kind = "bars") {
   const base = perp ? "https://api.bitget.com/api/v2/mix/market" : "https://api.bitget.com/api/v2/spot/market";
-  const j = await fetchJsonTry([`${base}/candles?symbol=${encodeURIComponent(pair)}&granularity=${perp ? BG_M_IV[tfKey] : BG_S_IV[tfKey]}${perp ? "&productType=USDT-FUTURES" : ""}&limit=${lim}`], { headers: UA });
+  const lm = { log, kind, sym: symLabel || pair };
+  const j = await fetchJsonTry([`${base}/candles?symbol=${encodeURIComponent(pair)}&granularity=${perp ? BG_M_IV[tfKey] : BG_S_IV[tfKey]}${perp ? "&productType=USDT-FUTURES" : ""}&limit=${lim}`], { headers: UA }, lm);
   if (j?.code !== "00000" || !Array.isArray(j.data)) throw new Error(j?.msg || "Bitget sin velas");
   return j.data.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
 }
 
-async function fetchBarsWorker(sym, tfKey, lim = 100) {
+async function fetchBarsWorker(sym, tfKey, lim = 100, log = null, kind = "bars") {
   const p = parseSymEx(sym);
+  const symTf = `${sym}@${tfKey}`;
+  let usedApi = "";
   const rawLim = (tfKey === "3mes" || tfKey === "1año") ? Math.min(400, lim * (tfKey === "1año" ? 12 : 3)) : (p.ex === "der" && (tfKey === "1sem" || tfKey === "1mes")) ? Math.min(1000, lim * (tfKey === "1mes" ? 31 : 7)) : lim;
   let arr = [];
   if (p.ex === "t") {
     const base = YH_TF[tfKey] || YH_TF["1D"];
     const wide = lim > 300 && { "1D": "5y", "1sem": "max", "1mes": "max" }[tfKey];
-    const yf = wide ? { ...base, range: wide } : base, ys = encodeURIComponent(toYahooSym(sym));
+    const yf = wide ? { ...base, range: wide } : base, ys = encodeURIComponent(toYahooSym(sym)), lm = { log, kind, sym: symTf };
     const j = await fetchJsonTry([
       `https://query1.finance.yahoo.com/v8/finance/chart/${ys}?interval=${yf.iv}&range=${yf.range}&includePrePost=true`,
       `https://query2.finance.yahoo.com/v8/finance/chart/${ys}?interval=${yf.iv}&range=${yf.range}&includePrePost=true`
-    ], { headers: UA });
-    const res = j?.chart?.result?.[0]; if (!res) return [];
+    ], { headers: UA }, lm);
+    usedApi = lm.host || "yahoo";
+    const res = j?.chart?.result?.[0];
+    if (!res) { if (log) log.err(kind, symTf, usedApi, "sin resultado"); return []; }
     const ts = res.timestamp || [], q = res.indicators?.quote?.[0] || {}, O = q.open || [], H = q.high || [], L = q.low || [], C = q.close || [], V = q.volume || [];
     for (let i = 0; i < ts.length; i++) if (ts[i] != null && O[i] != null && H[i] != null && L[i] != null && C[i] != null) arr.push({ time: ts[i], open: O[i], high: H[i], low: L[i], close: C[i], volume: +(V[i] || 0) });
     if (yf.agg) arr = aggBars(arr, yf.agg);
-    return arr.slice(-lim);
+    const out = arr.slice(-lim);
+    if (log) log.ok(kind, symTf, usedApi, `${out.length}v`);
+    return out;
   }
   if (p.ex === "b") {
-    const qP = encodeURIComponent(p.pair);
+    const qP = encodeURIComponent(p.pair), iv = BN_IV[tfKey] || "1d";
     try {
-      const iv = BN_IV[tfKey] || "1d";
-      const j = await fetchJsonTry([`https://data-api.binance.vision/api/v3/klines?symbol=${qP}&interval=${iv}&limit=${rawLim}`, `https://api.binance.com/api/v3/klines?symbol=${qP}&interval=${iv}&limit=${rawLim}`], { headers: UA });
-      if (Array.isArray(j) && j.length) arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+      const lm = { log, kind, sym: symTf };
+      const j = await fetchJsonTry([
+        `https://api.binance.us/api/v3/klines?symbol=${qP}&interval=${iv}&limit=${rawLim}`
+      ], { headers: UA }, lm);
+      if (Array.isArray(j) && j.length) { arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })); usedApi = lm.host || "api.binance.us"; }
     } catch {}
     if (!arr.length) try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=spot&symbol=${qP}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
-      if (j?.retCode === 0 && Array.isArray(j.result?.list)) arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+      const lm = { log, kind, sym: symTf }, biv = BY_IV[tfKey] || "D";
+      const j = await fetchJsonTry([
+        `https://api.bybit.com/v5/market/kline?category=spot&symbol=${qP}&interval=${biv}&limit=${rawLim}`,
+        `https://api.bytick.com/v5/market/kline?category=spot&symbol=${qP}&interval=${biv}&limit=${rawLim}`
+      ], { headers: UA }, lm);
+      if (j?.retCode === 0 && Array.isArray(j.result?.list)) { arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })); usedApi = lm.host || "bybit"; }
     } catch {}
-    if (!arr.length) try { arr = await fetchOkxBars(p.pair, false, tfKey, rawLim); } catch {}
-    if (!arr.length) try { arr = await fetchBitgetBars(p.pair, false, tfKey, rawLim); } catch {}
+    if (!arr.length) try { arr = await fetchOkxBars(p.pair, false, tfKey, rawLim, log, symTf, kind); if (arr.length) usedApi = "www.okx.com"; } catch {}
+    if (!arr.length) try { arr = await fetchBitgetBars(p.pair, false, tfKey, rawLim, log, symTf, kind); if (arr.length) usedApi = "api.bitget.com"; } catch {}
+    if (!arr.length) try {
+      const lm = { log, kind, sym: symTf };
+      const kcStep = (tfKey === "3mes" || tfKey === "1año" || tfKey === "1mes") ? 2678400 : (TF_SEC[tfKey] || 86400);
+      const kcCount = Math.min(1450, rawLim);
+      const kcEnd = Math.floor(Date.now() / 1000) + kcStep;
+      const kcStart = Math.max(0, kcEnd - (kcCount + 5) * kcStep);
+      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/candles?type=${KC_IV[tfKey] || "1day"}&symbol=${encodeURIComponent(toDashPair(p.pair))}&startAt=${kcStart}&endAt=${kcEnd}`], { headers: UA }, lm);
+      if (j?.code === "200000" && Array.isArray(j.data) && j.data.length) { arr = j.data.map(k => ({ time: +k[0], open: +k[1], close: +k[2], high: +k[3], low: +k[4], volume: +k[5] })); usedApi = lm.host || "api.kucoin.com"; }
+    } catch {}
+    if (!arr.length) try {
+      const lm = { log, kind, sym: symTf };
+      const mxLim = Math.min(1000, rawLim);
+      const j = await fetchJsonTry([`https://api.mexc.com/api/v3/klines?symbol=${qP}&interval=${MX_IV[tfKey] || "1d"}&limit=${mxLim}`], { headers: UA }, lm);
+      if (Array.isArray(j) && j.length) { arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })); usedApi = lm.host || "api.mexc.com"; }
+    } catch {}
     if (!arr.length) {
-      const j = await fetchJsonTry([`https://api.kucoin.com/api/v1/market/candles?type=${KC_IV[tfKey] || "1day"}&symbol=${encodeURIComponent(toDashPair(p.pair))}`], { headers: UA });
-      if (j?.code === "200000" && Array.isArray(j.data)) arr = j.data.slice(0, rawLim).map(k => ({ time: +k[0], open: +k[1], close: +k[2], high: +k[3], low: +k[4], volume: +k[5] }));
+      const lm = { log, kind, sym: symTf };
+      const j = await fetchJsonTry([
+        `https://data-api.binance.vision/api/v3/klines?symbol=${qP}&interval=${iv}&limit=${rawLim}`,
+        `https://api.binance.com/api/v3/klines?symbol=${qP}&interval=${iv}&limit=${rawLim}`
+      ], { headers: UA }, lm);
+      if (Array.isArray(j) && j.length) { arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })); usedApi = lm.host || "binance"; }
     }
   } else if (p.ex === "bf") {
     try {
-      const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(p.pair)}&interval=${BN_IV[tfKey] || "1d"}&limit=${rawLim}`], { headers: UA });
-      if (Array.isArray(j) && j.length) arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+      const lm = { log, kind, sym: symTf };
+      const j = await fetchJsonTry([`https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(p.pair)}&interval=${BN_IV[tfKey] || "1d"}&limit=${rawLim}`], { headers: UA }, lm);
+      if (Array.isArray(j) && j.length) { arr = j.map(k => ({ time: k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })); usedApi = lm.host || "fapi.binance.com"; }
     } catch {}
-    if (!arr.length) try { arr = await fetchOkxBars(p.pair, true, tfKey, rawLim); } catch {}
-    if (!arr.length) arr = await fetchBitgetBars(p.pair, true, tfKey, rawLim);
+    if (!arr.length) try { arr = await fetchOkxBars(p.pair, true, tfKey, rawLim, log, symTf, kind); if (arr.length) usedApi = "www.okx.com"; } catch {}
+    if (!arr.length) { arr = await fetchBitgetBars(p.pair, true, tfKey, rawLim, log, symTf, kind); if (arr.length) usedApi = "api.bitget.com"; }
   } else if (p.ex === "by" || p.ex === "byp") {
+    const cat = p.ex === "byp" ? "linear" : "spot", qP = encodeURIComponent(p.pair), biv = BY_IV[tfKey] || "D";
     try {
-      const j = await fetchJsonTry([`https://api.bybit.com/v5/market/kline?category=${p.ex === "byp" ? "linear" : "spot"}&symbol=${encodeURIComponent(p.pair)}&interval=${BY_IV[tfKey] || "D"}&limit=${rawLim}`], { headers: UA });
-      if (j?.retCode === 0 && Array.isArray(j.result?.list)) arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+      const lm = { log, kind, sym: symTf };
+      const j = await fetchJsonTry([
+        `https://api.bybit.com/v5/market/kline?category=${cat}&symbol=${qP}&interval=${biv}&limit=${rawLim}`,
+        `https://api.bytick.com/v5/market/kline?category=${cat}&symbol=${qP}&interval=${biv}&limit=${rawLim}`
+      ], { headers: UA }, lm);
+      if (j?.retCode === 0 && Array.isArray(j.result?.list)) { arr = j.result.list.map(k => ({ time: +k[0] / 1000, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })); usedApi = lm.host || "bybit"; }
     } catch {}
-    if (!arr.length) arr = await fetchOkxBars(p.pair, p.ex === "byp", tfKey, rawLim);
+    if (!arr.length) { arr = await fetchOkxBars(p.pair, p.ex === "byp", tfKey, rawLim, log, symTf, kind); if (arr.length) usedApi = "www.okx.com"; }
   } else if (p.ex === "okx" || p.ex === "okxp") {
-    arr = await fetchOkxBars(p.pair, p.ex === "okxp", tfKey, rawLim);
+    arr = await fetchOkxBars(p.pair, p.ex === "okxp", tfKey, rawLim, log, symTf, kind);
+    if (arr.length) usedApi = "www.okx.com";
   } else if (p.ex === "bg" || p.ex === "bgp") {
-    arr = await fetchBitgetBars(p.pair, p.ex === "bgp", tfKey, rawLim);
+    arr = await fetchBitgetBars(p.pair, p.ex === "bgp", tfKey, rawLim, log, symTf, kind);
+    if (arr.length) usedApi = "api.bitget.com";
   } else if (p.ex === "hl") {
-    const step = TF_SEC[tfKey] || 86400, end = Date.now(), start = Math.max(0, end - rawLim * step * 1000);
-    const j = await fetchJsonTry(["https://api.hyperliquid.xyz/info"], { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "candleSnapshot", req: { coin: p.coin, interval: HL_IV[tfKey] || "1d", startTime: start, endTime: end } }) });
-    if (Array.isArray(j)) arr = j.map(k => ({ time: +k.t / 1000, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }));
+    const step = TF_SEC[tfKey] || 86400, end = Date.now(), start = Math.max(0, end - rawLim * step * 1000), lm = { log, kind, sym: symTf };
+    const j = await fetchJsonTry(["https://api.hyperliquid.xyz/info"], { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "candleSnapshot", req: { coin: p.coin, interval: HL_IV[tfKey] || "1d", startTime: start, endTime: end } }) }, lm);
+    if (Array.isArray(j)) { arr = j.map(k => ({ time: +k.t / 1000, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v })); usedApi = lm.host || "api.hyperliquid.xyz"; }
   } else if (p.ex === "der") {
-    const step = (TF_SEC[tfKey] >= 86400 ? 86400 : (TF_SEC[tfKey] || 86400)) * 1000, end = Date.now(), start = Math.max(0, end - rawLim * step);
+    const step = (TF_SEC[tfKey] >= 86400 ? 86400 : (TF_SEC[tfKey] || 86400)) * 1000, end = Date.now(), start = Math.max(0, end - rawLim * step), lm = { log, kind, sym: symTf };
     const inst = (p.coin === "BTC" || p.coin === "ETH") ? p.coin + "-PERPETUAL" : p.coin + "_USDC-PERPETUAL";
-    const j = await fetchJsonTry([`https://www.deribit.com/api/v2/public/get_tradingview_chart_data?instrument_name=${encodeURIComponent(inst)}&start_timestamp=${start}&end_timestamp=${end}&resolution=${DER_IV[tfKey] || "1D"}`], { headers: UA });
+    const j = await fetchJsonTry([`https://www.deribit.com/api/v2/public/get_tradingview_chart_data?instrument_name=${encodeURIComponent(inst)}&start_timestamp=${start}&end_timestamp=${end}&resolution=${DER_IV[tfKey] || "1D"}`], { headers: UA }, lm);
     const r = j?.result;
     if (r?.status === "ok") {
       arr = r.ticks.map((t, i) => ({ time: t / 1000, open: +r.open[i], high: +r.high[i], low: +r.low[i], close: +r.close[i], volume: +(r.volume[i] || 0) }));
+      usedApi = lm.host || "www.deribit.com";
       if (tfKey === "1sem") arr = aggBars(arr, "w"); else if (tfKey === "1mes") arr = aggBars(arr, "M");
     }
   }
@@ -587,7 +720,12 @@ async function fetchBarsWorker(sym, tfKey, lim = 100) {
     if (!sorted) arr.sort((a, b) => a.time - b.time);
   }
   if (tfKey === "3mes") arr = aggBars(arr, "q"); else if (tfKey === "1año") arr = aggBars(arr, "y");
-  return arr.length > lim ? arr.slice(-lim) : arr;
+  const out = arr.length > lim ? arr.slice(-lim) : arr;
+  if (log) {
+    if (out.length) log.ok(kind, symTf, usedApi || p.ex, `${out.length}v`);
+    else log.err(kind, symTf, usedApi || p.ex, "0 velas");
+  }
+  return out;
 }
 
 // ================= Intérprete AST sin eval/new Function (Pine Script + JS) =================
@@ -2669,10 +2807,13 @@ async function sendNotifs(env, name, cfg, list, diag, sub, hadPend = false) {
 }
 
 async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
-  const diag = { keys: 0, priceAlerts: 0, indAlerts: 0, prices: {}, triggered: [], errors: [] };
-  if (!env.SYNC_KV) { diag.errors.push("Falta SYNC_KV"); return diag; }
+  const diag = { keys: 0, priceAlerts: 0, indAlerts: 0, prices: {}, triggered: [], errors: [], fetches: [] };
+  const clog = mkCronLog(slot, diag);
+  let totalSub = 0;
+  if (!env.SYNC_KV) { diag.errors.push("Falta SYNC_KV"); clog.end(0, 0, diag.errors); return diag; }
   const only = onlyKvKey || (env.SYNC_KEY ? await hashKey("sync:", "pm-sync:" + env.SYNC_KEY.trim()) : null);
   const keyNames = only ? [only] : await cronKeys(env);
+  clog.info(`START keys=${keyNames.length}`);
   for (const name of keyNames) {
     let raw = null;
     try { raw = await env.SYNC_KV.get(name); } catch (e) { diag.errors.push("KV get: " + (e?.message || e)); continue; }
@@ -2706,20 +2847,23 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
       return v;
     };
     const bnSyms = [...new Set(activeP.filter(a => getEx(a.s, a.src).ex === "b").map(a => a.s))];
-    if (bnSyms.length && sub < 35) { sub++; await fetchSpotPricesBatch(bnSyms, ltp, diag); }
+    if (bnSyms.length && sub < 35) { sub++; await fetchSpotPricesBatch(bnSyms, ltp, diag, clog); }
     const hlAlerts = activeP.filter(a => getEx(a.s, a.src).ex === "hl");
     if (hlAlerts.length && sub < 35) {
       sub++;
+      const lm = { log: clog, kind: "price-batch", sym: hlAlerts.map(a => a.s).join(",") };
       try {
-        const mids = await fetchJsonTry(["https://api.hyperliquid.xyz/info"], { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "allMids" }) });
-        hlAlerts.forEach(a => { const cn = getEx(a.s, a.src).coin; if (mids?.[cn] != null) { ltp[a.s] = +mids[cn]; diag.prices[a.s] = +mids[cn]; } });
+        const mids = await fetchJsonTry(["https://api.hyperliquid.xyz/info"], { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "allMids" }) }, lm);
+        let got = 0;
+        hlAlerts.forEach(a => { const cn = getEx(a.s, a.src).coin; if (mids?.[cn] != null) { ltp[a.s] = +mids[cn]; diag.prices[a.s] = +mids[cn]; got++; } });
+        clog.ok("price-batch", lm.sym, lm.host || "api.hyperliquid.xyz", `${got}/${hlAlerts.length}`);
       } catch (e) { diag.errors.push("HL: " + e.message); }
     }
     const otherSyms = [...new Map(activeP.filter(a => { const ex = getEx(a.s, a.src).ex; return ex !== "b" && ex !== "hl"; }).map(a => [a.s, a.src])).entries()];
     for (const [s, src] of otherSyms) {
       if (sub >= 35) break;
       sub++;
-      try { const px = await fetchSinglePrice(s, src); if (px != null && !Number.isNaN(px)) { ltp[s] = px; diag.prices[s] = px; } }
+      try { const px = await fetchSinglePrice(s, src, clog); if (px != null && !Number.isNaN(px)) { ltp[s] = px; diag.prices[s] = px; } }
       catch (e) { diag.errors.push(s + ": " + e.message); }
     }
 
@@ -2762,7 +2906,7 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
           if (a.freq !== "on_close" || a.lastBarTime === -1) return false;
           const seenT = Math.max(a.lastBarTime || 0, _cronBarSeen.get(name + "|" + a.id) || 0);
           return seenT >= prevOpen;
-        })) continue;
+        })) { clog.info(`SKIP ${g.sym}@${g.tf} (on_close ya evaluada)`); continue; }
       }
       sub++;
       let arr = [], longArr = [];
@@ -2770,7 +2914,7 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
       const refs = g.list.flatMap(a => (a.conds || []).flatMap(c => [c.left, c.right]));
       const need = Math.max(300, ...refs.map(r => barsFor(r, scriptsById)));
       const srNeed = Math.max(300, ...refs.filter(r => r && r.sid === "sr").map(r => srBars(r.vals)));
-      try { longArr = await fetchBarsWorker(g.sym, g.tf, Math.max(need, needSr ? srNeed : 300)); arr = longArr.slice(-300); } catch (e) { diag.errors.push(g.sym + " (" + g.tf + "): " + e.message); }
+      try { longArr = await fetchBarsWorker(g.sym, g.tf, Math.max(need, needSr ? srNeed : 300), clog, "bars"); arr = longArr.slice(-300); } catch (e) { diag.errors.push(g.sym + " (" + g.tf + "): " + e.message); }
       if (!arr.length) continue;
       if (need > 300 && longArr.length < need) diag.errors.push(`${g.sym} (${g.tf}): solo hay ${longArr.length} velas de ${need}; la media larga puede no coincidir con la app`);
       diag.prices[g.sym + "@" + g.tf] = arr[arr.length - 1].close;
@@ -2804,7 +2948,7 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
         if (!TF_SEC[reqTf] || (reqSym === g.sym && reqTf === g.tf)) { mtfMap[mk] = arr; return; }
         if (sub >= 40) { mtfMap[mk] = []; return; }
         sub++;
-        try { mtfMap[mk] = await fetchBarsWorker(reqSym, reqTf, need); }
+        try { mtfMap[mk] = await fetchBarsWorker(reqSym, reqTf, need, clog, "mtf"); }
         catch (e) { mtfMap[mk] = []; diag.errors.push(reqSym + " (" + reqTf + "): " + e.message); }
       };
       for (const { a } of toEval) {
@@ -2848,7 +2992,7 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
                 let bars = longArr;
                 if (tk && tk !== g.tf) {
                   const mk = "sr|" + tk + "|" + srBars(r.vals);
-                  if (!(mk in mtfMap)) { sub++; mtfMap[mk] = await fetchBarsWorker(g.sym, tk, srBars(r.vals)); }
+                  if (!(mk in mtfMap)) { sub++; mtfMap[mk] = await fetchBarsWorker(g.sym, tk, srBars(r.vals), clog, "mtf-sr"); }
                   bars = mtfMap[mk];
                 }
                 if (bars.length < 400) { err = "Soporte/Resistencia: solo hay " + bars.length + " velas, hacen falta 400 o más"; continue; }
@@ -2946,9 +3090,11 @@ async function runAlertsCheck(env, onlyKvKey = null, slot = null) {
       } catch {}
       try { await env.SYNC_KV.put(name, JSON.stringify(toPut)); } catch (e) { diag.errors.push("KV put: " + (e?.message || String(e))); }
     }
+    totalSub += sub;
     const queue = [...pend, ...notifs.filter(n => !(n.alertId && latestDelCheck[n.alertId]))];
     if (queue.length || hadPend) await sendNotifs(env, name, cfg, queue, diag, sub, hadPend);
   }
+  clog.end(totalSub, diag.triggered.length, diag.errors);
   return diag;
 }
 
@@ -3143,7 +3289,7 @@ export default {
     try { if (target) _tu = new URL(target); } catch {}
     const _okTarget = _tu && _tu.protocol === "https:" && !_tu.username && !_tu.password && (!_tu.port || _tu.port === "443") &&
       (
-        /^(query[12]\.finance\.yahoo\.com|api\.bybit\.com|www\.okx\.com|api\.bitget\.com|www\.deribit\.com|fapi\.binance\.com)$/.test(_tu.hostname) ||
+        /^(query[12]\.finance\.yahoo\.com|api\.binance\.us|api\.bybit\.com|api\.bytick\.com|www\.okx\.com|api\.bitget\.com|www\.deribit\.com|fapi\.binance\.com)$/.test(_tu.hostname) ||
         (_tu.hostname === "api.coinmarketcap.com" && _tu.pathname.startsWith("/data-api/v3/") && !_tu.pathname.includes("..") && !target.includes("\\"))
       );
     if (!_okTarget) {
